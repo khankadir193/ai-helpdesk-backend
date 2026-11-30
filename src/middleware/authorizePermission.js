@@ -29,10 +29,10 @@ import { resolvePermissionAccess } from "../utils/permissions.js";
 const SCOPE_LEVELS = {
   NONE: 0,
   OWN: 1,
-  DRAFT: 1,
   VIEW: 1,
+  DRAFT: 2,
   ASSIGNED: 2,
-  FULL: 2,
+  FULL: 3,
   WORKSPACE: 2,
   EDIT: 2,
   ALL: 3,

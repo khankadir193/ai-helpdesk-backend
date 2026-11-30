@@ -160,6 +160,7 @@ const KB_SCOPE_MAP = {
   "Publish & edit": "FULL",
   "Allowed": "FULL", // legacy value
   "Draft only": "DRAFT",
+  "View only": "VIEW",
 };
 
 const REPORT_SCOPE_MAP = {
@@ -279,7 +280,10 @@ export async function resolvePermissionAccess(role, permissionId) {
 
     case "kb-scope": {
       const scope = KB_SCOPE_MAP[raw] ?? "NONE";
-      return { level: scope === "FULL" ? 2 : scope === "DRAFT" ? 1 : 0, scope };
+      return {
+        level: scope === "FULL" ? 3 : scope === "DRAFT" ? 2 : scope === "VIEW" ? 1 : 0,
+        scope,
+      };
     }
 
     case "report-scope": {

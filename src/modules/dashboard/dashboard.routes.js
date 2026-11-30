@@ -1,6 +1,6 @@
 import express from "express";
 import authenticate from "../../middleware/authenticate.js";
-import authorize from "../../middleware/authorize.js";
+import authorizePermission from "../../middleware/authorizePermission.js";
 import dashboardController from "./dashboard.controller.js";
 
 const router = express.Router();
@@ -8,12 +8,10 @@ const router = express.Router();
 // Enforce authentication on all dashboard endpoints
 router.use(authenticate);
 
-// GET / - Role-based dashboard data. Scoping is decided server-side from
-// the authenticated user's role (customers see their own tickets,
-// agents their assigned tickets, admins everything).
+// GET / - Role-based dashboard data governed by view_tickets permission
 router.get(
   "/",
-  authorize("CUSTOMER", "AGENT", "ADMIN"),
+  authorizePermission("view_tickets"),
   dashboardController.getDashboard,
 );
 

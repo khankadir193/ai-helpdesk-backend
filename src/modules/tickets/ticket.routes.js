@@ -20,15 +20,8 @@ const router = express.Router();
 // Enforce authentication on all ticket endpoints
 router.use(authenticate);
 
-// Middleware to authorize ticket creation:
-// - Workspace Admins can always log tickets on behalf of customers
-// - Agents and Customers are strictly governed by the saved "create_tickets" permission
-const authorizeTicketCreation = (req, res, next) => {
-  if (req.user && req.user.role === "ADMIN") {
-    return next();
-  }
-  return authorizePermission("create_tickets")(req, res, next);
-};
+// Middleware to authorize ticket creation governed strictly by the saved matrix
+const authorizeTicketCreation = authorizePermission("create_tickets");
 
 // 1. Static and collection-level endpoints (MUST be defined before /:id)
 

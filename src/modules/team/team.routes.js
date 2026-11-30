@@ -38,8 +38,8 @@ router.patch(
 );
 router.post("/roles/request-change", teamController.requestRoleChange);
 
-// 3. Teams list
-router.get("/teams", authorize("AGENT", "ADMIN"), teamController.getTeams);
+// 3. Teams list (governed by member management)
+router.get("/teams", authorizePermission("invite_members"), teamController.getTeams);
 
 // 4. Invitations & Invite Options (governed by the configurable
 //    invite_members permission; granted non-admin inviters may only invite
@@ -57,7 +57,7 @@ router.delete(
   teamController.revokeInvitation,
 );
 
-// 5. Members directory (AGENT, ADMIN)
-router.get("/members", authorize("AGENT", "ADMIN"), teamController.listMembers);
+// 5. Members directory (governed by member management)
+router.get("/members", authorizePermission("invite_members"), teamController.listMembers);
 
 export default router;

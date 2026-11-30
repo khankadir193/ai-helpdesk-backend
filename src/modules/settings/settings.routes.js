@@ -40,11 +40,19 @@ const sensitiveActionRateLimit = rateLimit({
 router.use(authenticate);
 
 // ---------------------------------------------------------------------------
-// 1. Workspace settings — mutations governed by the configurable
+// 1. Workspace settings — governed by the configurable
 //    billing_security_settings permission (ADMIN value locked to "Allowed").
 // ---------------------------------------------------------------------------
-router.get("/workspace", settingsController.getWorkspace);
-router.get("/workspace/check-url", settingsController.checkWorkspaceUrl);
+router.get(
+  "/workspace",
+  authorizePermission("billing_security_settings"),
+  settingsController.getWorkspace
+);
+router.get(
+  "/workspace/check-url",
+  authorizePermission("billing_security_settings"),
+  settingsController.checkWorkspaceUrl
+);
 router.patch(
   "/workspace",
   authorizePermission("billing_security_settings"),
@@ -83,7 +91,11 @@ router.post("/sessions/revoke-others", settingsController.revokeOtherSessions);
 // ---------------------------------------------------------------------------
 // 3. Team settings
 // ---------------------------------------------------------------------------
-router.get("/team", settingsController.getTeam);
+router.get(
+  "/team",
+  authorizePermission("billing_security_settings"),
+  settingsController.getTeam
+);
 router.patch(
   "/team",
   authorizePermission("billing_security_settings"),
@@ -100,8 +112,16 @@ router.patch("/notifications", settingsController.patchNotifications);
 // ---------------------------------------------------------------------------
 // 5. AI settings
 // ---------------------------------------------------------------------------
-router.get("/ai", settingsController.getAi);
-router.get("/ai/preview", settingsController.getAiPreview);
+router.get(
+  "/ai",
+  authorizePermission("billing_security_settings"),
+  settingsController.getAi
+);
+router.get(
+  "/ai/preview",
+  authorizePermission("billing_security_settings"),
+  settingsController.getAiPreview
+);
 router.patch(
   "/ai",
   authorizePermission("billing_security_settings"),

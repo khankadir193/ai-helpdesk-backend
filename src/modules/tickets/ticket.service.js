@@ -49,10 +49,11 @@ async function canAccessTicket(user, ticket) {
  * @param {object} row
  * @returns {object}
  */
-function serializeTicket(row) {
+function serializeTicket(row, user = null) {
   if (!row) return null;
+  const isCustomer = user && user.role === "CUSTOMER";
   const customerId = row.customer_id ?? null;
-  const agentId = row.agent_id ?? row.assigned_agent_id ?? null;
+  const agentId = isCustomer ? null : (row.agent_id ?? row.assigned_agent_id ?? null);
   const categoryId = row.category_id ?? null;
 
   let parsedAttachments = [];
@@ -73,7 +74,7 @@ function serializeTicket(row) {
     priority: row.priority,
     status: row.status,
     source: row.source || "Email",
-    tags: Array.isArray(row.tags) ? row.tags : [],
+    tags: isCustomer ? [] : (Array.isArray(row.tags) ? row.tags : []),
     attachments: parsedAttachments,
     customer_id: customerId ? String(customerId) : null,
     assigned_agent_id: agentId ? String(agentId) : null,
@@ -175,6 +176,9 @@ function normalizeSource(value, defaultSource = "Email") {
  */
 async function createTicket(data) {
   const { user } = data;
+  if (user && !(await permissions.hasPermission(user.role, "create_tickets"))) {
+    throw new ApiError(403, "Forbidden. You do not have permission to create tickets.");
+  }
   const isStaff = user && (user.role === "ADMIN" || user.role === "AGENT");
 
   const title = String(data.title || "").trim();
@@ -482,7 +486,7 @@ async function listTickets({
   });
 
   return {
-    tickets: rows.map(serializeTicket),
+    tickets: rows.map((r) => serializeTicket(r, user)),
     pagination: {
       page,
       limit,
@@ -823,7 +827,7 @@ async function updateTicketStatus(id, user, nextStatus) {
  */
 async function updateTicketAssignment(id, user, assignedAgentId) {
   const canAssign = await permissions.hasPermission(user.role, "assign_reassign_tickets");
-  if (!canAssign && user.role !== "ADMIN") {
+  if (!canAssign) {
     throw new ApiError(
       403,
       "Forbidden. You do not have permission to assign tickets.",
@@ -961,7 +965,7 @@ async function bulkUpdateAssignment(ticketIds, assignedAgentId, user) {
   }
 
   const canAssign = await permissions.hasPermission(user.role, "assign_reassign_tickets");
-  if (!canAssign && user.role !== "ADMIN") {
+  if (!canAssign) {
     throw new ApiError(403, "Forbidden. You do not have permission to assign tickets.");
   }
 
