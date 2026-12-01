@@ -113,8 +113,8 @@ export const PERMISSION_IDS = DEFAULT_PERMISSIONS_CONFIG.map((cfg) => cfg.id);
  */
 export const PERMISSION_OPTIONS = {
   create_tickets: ["Allowed", "Not allowed"],
-  view_tickets: ["All tickets", "Assigned tickets", "Own tickets"],
-  reply_tickets: ["All tickets", "Assigned tickets", "Own tickets"],
+  view_tickets: ["All tickets", "Assigned tickets", "Own tickets", "Not allowed"],
+  reply_tickets: ["All tickets", "Assigned tickets", "Own tickets", "Not allowed"],
   internal_notes: ["Allowed", "Not allowed"],
   update_status: ["All tickets", "Assigned tickets", "Own tickets", "Not allowed"],
   assign_reassign_tickets: ["Allowed", "Not allowed"],

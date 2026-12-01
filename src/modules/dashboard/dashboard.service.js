@@ -335,18 +335,11 @@ async function buildScopedDashboard(user, { page, limit, startDate, endDate }) {
 }
 
 /**
- * Admin dashboard: the scoped aggregates plus the two admin-only
- * breakdowns (category counts and agent workload, each one aggregate
- * query over a LEFT JOIN so agents/categories without tickets still
- * appear with zero counts).
+ * Category counts breakdown (when caller has ALL ticket visibility).
  *
- * @param {{ id: string|number, role: string }} user
- * @param {{ page: number, limit: number, startDate?: string|null, endDate?: string|null }} pagination
- * @returns {Promise<object>}
+ * @returns {Promise<Array<{ category_id: string|null, category_name: string|null, count: number }>>}
  */
-async function buildAdminDashboard(user, { page, limit, startDate, endDate }) {
-  const dashboard = await buildScopedDashboard(user, { page, limit, startDate, endDate });
-
+async function buildCategoryCounts() {
   const { rows: categoryRows } = await database.query(
     `SELECT c.id AS category_id, c.name AS category_name,
             COUNT(t.id)::int AS count
@@ -355,11 +348,33 @@ async function buildAdminDashboard(user, { page, limit, startDate, endDate }) {
      GROUP BY c.id, c.name
      ORDER BY count DESC, c.name ASC NULLS LAST`,
   );
-  dashboard.category_counts = categoryRows.map((row) => ({
+  return categoryRows.map((row) => ({
     category_id: row.category_id === null ? null : String(row.category_id),
     category_name: row.category_name,
     count: row.count,
   }));
+}
+
+/**
+ * Agent workload / Team performance rows, scoped by the caller's `view_reports`
+ * permission ('WORKSPACE' -> all active agents; 'OWN' -> only the caller if active agent)
+ * and optional UTC date bounds on `t.created_at`. Excludes non-agent and inactive accounts.
+ *
+ * @param {{ id: string|number, role: string }} user
+ * @param {'WORKSPACE'|'OWN'} reportScope
+ * @param {{ startDate?: string|null, endDate?: string|null }} [dateRange]
+ * @returns {Promise<Array<object>>}
+ */
+async function buildAgentWorkload(user, reportScope, { startDate, endDate } = {}) {
+  const dateScope = applyDateRange({ where: "TRUE", values: [] }, { startDate, endDate });
+  const dateConditions = dateScope.where === "TRUE" ? "" : `AND ${dateScope.where}`;
+  const params = [...dateScope.values];
+
+  let userFilter = "WHERE u.role = 'AGENT' AND u.is_active = TRUE";
+  if (reportScope === "OWN") {
+    params.push(user.id);
+    userFilter += ` AND u.id = $${params.length}`;
+  }
 
   const { rows: workloadRows } = await database.query(
     `SELECT u.id AS agent_id, u.name AS agent_name,
@@ -370,7 +385,9 @@ async function buildAdminDashboard(user, { page, limit, startDate, endDate }) {
             COUNT(t.id) FILTER (WHERE t.status = 'CLOSED')::int AS closed,
             resp.avg_first_response_hours
      FROM users u
-     LEFT JOIN tickets t ON t.assigned_agent_id = u.id
+     LEFT JOIN tickets t
+       ON t.assigned_agent_id = u.id
+       ${dateConditions}
      LEFT JOIN (
        SELECT assigned_agent_id, AVG(first_resp_hours) AS avg_first_response_hours
        FROM (
@@ -384,16 +401,18 @@ async function buildAdminDashboard(user, { page, limit, startDate, endDate }) {
          JOIN users cu ON cu.id = c.author_id AND cu.role <> 'CUSTOMER'
          WHERE t.assigned_agent_id IS NOT NULL
            AND c.is_internal = FALSE
+           ${dateConditions}
          GROUP BY t.id, t.assigned_agent_id
        ) first_responses
        GROUP BY assigned_agent_id
      ) resp ON resp.assigned_agent_id = u.id
-     WHERE u.role = 'AGENT'
-       AND u.is_active = TRUE
+     ${userFilter}
      GROUP BY u.id, u.name, resp.avg_first_response_hours
-     ORDER BY total_assigned DESC, u.name ASC NULLS LAST`,
+     ORDER BY total_assigned DESC, LOWER(u.name) ASC NULLS LAST, u.id ASC`,
+    params,
   );
-  dashboard.agent_workload = workloadRows.map((row) => ({
+
+  return workloadRows.map((row) => ({
     agent_id: String(row.agent_id),
     agent_name: row.agent_name,
     total_assigned: row.total_assigned,
@@ -403,29 +422,41 @@ async function buildAdminDashboard(user, { page, limit, startDate, endDate }) {
     closed: row.closed,
     avg_first_response_hours: toFloat(row.avg_first_response_hours),
   }));
-
-  return dashboard;
 }
 
 /**
- * GET /api/v1/dashboard — dashboards for all authenticated roles. The
- * role comes from the authenticated session (never the request) and
- * decides both the aggregates and their visibility scoping.
+ * GET /api/v1/dashboard — permission-scoped dashboards for authenticated users.
+ * Scope is resolved dynamically from the saved Roles & permissions matrix via
+ * the central permissions helper (never hardcoded by role name).
  *
  * @param {{ id: string|number, role: string }} user
  * @param {{ page: number, limit: number, startDate?: string|null, endDate?: string|null }} pagination
  * @returns {Promise<object>}
  */
 async function getDashboard(user, { page, limit, startDate, endDate }) {
-  switch (user.role) {
-    case "ADMIN":
-      return buildAdminDashboard(user, { page, limit, startDate, endDate });
-    case "AGENT":
-    case "CUSTOMER":
-      return buildScopedDashboard(user, { page, limit, startDate, endDate });
-    default:
-      throw new ApiError(403, "Forbidden. You do not have permission to perform this action.");
+  const [ticketScope, reportScope] = await Promise.all([
+    permissions.getTicketScope(user.role, "view_tickets"),
+    permissions.getReportScope(user.role),
+  ]);
+
+  if (ticketScope === "NONE") {
+    throw new ApiError(403, "Forbidden. You do not have permission to perform this action.");
   }
+
+  const dashboard = await buildScopedDashboard(user, { page, limit, startDate, endDate });
+
+  if (ticketScope === "ALL") {
+    dashboard.category_counts = await buildCategoryCounts();
+  }
+
+  if (reportScope === "WORKSPACE" || reportScope === "OWN") {
+    dashboard.agent_workload = await buildAgentWorkload(user, reportScope, {
+      startDate,
+      endDate,
+    });
+  }
+
+  return dashboard;
 }
 
 export default {

@@ -2,8 +2,8 @@ import asyncHandler from "../../utils/asyncHandler.js";
 import kbService from "./kb.service.js";
 
 export const kbController = {
-  getOverview: asyncHandler(async (_req, res) => {
-    const data = await kbService.getOverview();
+  getOverview: asyncHandler(async (req, res) => {
+    const data = await kbService.getOverview(req.user);
     res.status(200).json({ status: "success", data });
   }),
 
@@ -18,13 +18,14 @@ export const kbController = {
       order,
       page,
       pageSize,
+      user: req.user,
     });
     res.status(200).json({ status: "success", data });
   }),
 
   exportArticlesCsv: asyncHandler(async (req, res) => {
     const { q, status, categoryId, authorId } = req.query;
-    const csv = await kbService.exportCsv({ q, status, categoryId, authorId });
+    const csv = await kbService.exportCsv({ q, status, categoryId, authorId, user: req.user });
     res.setHeader("Content-Type", "text/csv");
     res.setHeader("Content-Disposition", "attachment; filename=\"kb-articles.csv\"");
     res.status(200).send(csv);
@@ -33,7 +34,7 @@ export const kbController = {
   getArticle: asyncHandler(async (req, res) => {
     const { id } = req.params;
     const clientIdentifier = req.user?.id || req.ip;
-    const data = await kbService.getArticleByIdentifier(id, clientIdentifier);
+    const data = await kbService.getArticleByIdentifier(id, clientIdentifier, req.user);
     res.status(200).json({ status: "success", data });
   }),
 
@@ -70,18 +71,19 @@ export const kbController = {
       helpful: Boolean(helpful),
       clientIdentifier,
       userId: req.user?.id,
+      user: req.user,
     });
     res.status(200).json({ status: "success", data });
   }),
 
   getRelatedArticles: asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const data = await kbService.getRelatedArticles(id);
+    const data = await kbService.getRelatedArticles(id, req.user);
     res.status(200).json({ status: "success", data });
   }),
 
-  listCategories: asyncHandler(async (_req, res) => {
-    const data = await kbService.listCategories();
+  listCategories: asyncHandler(async (req, res) => {
+    const data = await kbService.listCategories(req.user);
     res.status(200).json({ status: "success", data });
   }),
 

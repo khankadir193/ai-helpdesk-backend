@@ -150,7 +150,11 @@ async function addComment(ticketId, user, { message, is_internal = false }) {
     throw new ApiError(422, "Comment message cannot be empty.");
   }
 
-  if (Boolean(is_internal) && !(await permissions.hasPermission(user.role, "internal_notes"))) {
+  if (
+    Boolean(is_internal) &&
+    (user.role === "CUSTOMER" ||
+      !(await permissions.hasPermission(user.role, "internal_notes")))
+  ) {
     throw new ApiError(
       403,
       "Forbidden. You do not have permission to create internal comments.",

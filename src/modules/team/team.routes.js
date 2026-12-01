@@ -4,7 +4,6 @@
  */
 import express from "express";
 import authenticate from "../../middleware/authenticate.js";
-import authorize from "../../middleware/authorize.js";
 import authorizePermission from "../../middleware/authorizePermission.js";
 import teamController from "./team.controller.js";
 

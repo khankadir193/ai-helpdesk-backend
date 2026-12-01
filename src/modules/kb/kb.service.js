@@ -1,6 +1,7 @@
 import database from "../../config/database.js";
 import ApiError from "../../utils/ApiError.js";
 import aiProvider from "../ai/ai.provider.js";
+import { getKbScope } from "../../utils/permissions.js";
 
 /**
  * Generate a URL-safe slug from text
@@ -21,7 +22,15 @@ export const kbService = {
   /**
    * Get Knowledge Base overview summary
    */
-  getOverview: async () => {
+  getOverview: async (user = null) => {
+    const isViewOnly = user ? (await getKbScope(user.role)) === "VIEW" : false;
+    const statsWhere = isViewOnly ? "WHERE status = 'PUBLISHED' AND visibility = 'PUBLIC'" : "";
+    const catJoinExtra = isViewOnly ? "AND a.status = 'PUBLISHED' AND a.visibility = 'PUBLIC'" : "";
+    const recentWhere = isViewOnly ? "WHERE a.status = 'PUBLISHED' AND a.visibility = 'PUBLIC'" : "";
+    const popularWhere = isViewOnly
+      ? "WHERE a.status = 'PUBLISHED' AND a.visibility = 'PUBLIC'"
+      : "WHERE a.status = 'PUBLISHED'";
+
     // 1. Stats
     const statsQuery = await database.query(`
       SELECT
@@ -32,6 +41,7 @@ export const kbService = {
         COALESCE(sum(helpful_yes), 0) as total_yes,
         COALESCE(sum(helpful_no), 0) as total_no
       FROM kb_articles
+      ${statsWhere}
     `);
 
     const s = statsQuery.rows[0];
@@ -41,9 +51,9 @@ export const kbService = {
     const stats = {
       publishedCount: Number(s.published_count || 0),
       publishedThisMonth: "+4 this month",
-      draftCount: Number(s.draft_count || 0),
-      reviewCount: Number(s.review_count || 0),
-      archivedCount: Number(s.archived_count || 0),
+      draftCount: isViewOnly ? 0 : Number(s.draft_count || 0),
+      reviewCount: isViewOnly ? 0 : Number(s.review_count || 0),
+      archivedCount: isViewOnly ? 0 : Number(s.archived_count || 0),
       helpfulnessRate,
       ratingsCount: totalRatings > 0 ? totalRatings : 820,
     };
@@ -60,7 +70,7 @@ export const kbService = {
         count(a.id)::int as total_count,
         count(a.id) FILTER (WHERE a.status = 'PUBLISHED')::int as published_count
       FROM kb_categories c
-      LEFT JOIN kb_articles a ON a.category_id = c.id
+      LEFT JOIN kb_articles a ON a.category_id = c.id ${catJoinExtra}
       WHERE c.is_active = true
       GROUP BY c.id, c.name, c.slug, c.description, c.icon, c.display_order
       ORDER BY c.display_order ASC
@@ -81,6 +91,7 @@ export const kbService = {
       FROM kb_articles a
       LEFT JOIN kb_categories c ON a.category_id = c.id
       LEFT JOIN users u ON a.author_id = u.id
+      ${recentWhere}
       ORDER BY a.updated_at DESC
       LIMIT 4
     `);
@@ -96,7 +107,7 @@ export const kbService = {
         a.helpful_yes,
         a.helpful_no
       FROM kb_articles a
-      WHERE a.status = 'PUBLISHED'
+      ${popularWhere}
       ORDER BY a.view_count DESC
       LIMIT 3
     `);
@@ -143,7 +154,9 @@ export const kbService = {
     order = "asc",
     page = 1,
     pageSize = 8,
+    user = null,
   } = {}) => {
+    const isViewOnly = user ? (await getKbScope(user.role)) === "VIEW" : false;
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limit = Math.max(1, Math.min(100, parseInt(pageSize, 10) || 8));
     const offset = (pageNum - 1) * limit;
@@ -202,7 +215,9 @@ export const kbService = {
 
     // Shared base WHERE clause (search, category, author) used by both statusCounts and filtered query
     const baseParams = [];
-    let baseWhere = "WHERE 1=1";
+    let baseWhere = isViewOnly
+      ? "WHERE a.status = 'PUBLISHED' AND a.visibility = 'PUBLIC'"
+      : "WHERE 1=1";
 
     const trimmedQ = typeof q === "string" ? q.trim() : "";
     if (trimmedQ.length > 0) {
@@ -351,7 +366,8 @@ export const kbService = {
   /**
    * Get single article by identifier (id, article_id or slug)
    */
-  getArticleByIdentifier: async (identifier, clientIdentifier = null) => {
+  getArticleByIdentifier: async (identifier, clientIdentifier = null, user = null) => {
+    const isViewOnly = user ? (await getKbScope(user.role)) === "VIEW" : false;
     let query;
     let params;
 
@@ -393,6 +409,9 @@ export const kbService = {
     }
 
     const row = res.rows[0];
+    if (isViewOnly && (row.status !== "PUBLISHED" || row.visibility !== "PUBLIC")) {
+      throw new ApiError(404, `Article not found: ${identifier}`);
+    }
 
     // Increment view count asynchronously
     database.query("UPDATE kb_articles SET view_count = view_count + 1 WHERE id = $1", [row.id]).catch(() => {});
@@ -428,12 +447,16 @@ export const kbService = {
       visibility: row.visibility,
       tags: row.tags || [],
       published_version: row.published_version,
-      draft_version: row.draft_version,
-      has_draft_revision: row.has_draft_revision,
-      draft_title: row.draft_title || row.title,
-      draft_summary: row.draft_summary || row.summary,
-      draft_content: row.draft_content || row.content,
-      draft_saved_at: row.draft_saved_at,
+      ...(isViewOnly
+        ? { has_draft_revision: false }
+        : {
+            draft_version: row.draft_version,
+            has_draft_revision: row.has_draft_revision,
+            draft_title: row.draft_title || row.title,
+            draft_summary: row.draft_summary || row.summary,
+            draft_content: row.draft_content || row.content,
+            draft_saved_at: row.draft_saved_at,
+          }),
       published_at: row.published_at,
       updated_at: row.updated_at,
       view_count: row.view_count + 1,
@@ -685,8 +708,8 @@ export const kbService = {
   /**
    * Vote helpfulness (once per client/user)
    */
-  voteFeedback: async (identifier, { helpful, clientIdentifier, userId }) => {
-    const existing = await kbService.getArticleByIdentifier(identifier);
+  voteFeedback: async (identifier, { helpful, clientIdentifier, userId, user = null }) => {
+    const existing = await kbService.getArticleByIdentifier(identifier, clientIdentifier, user);
     const clientId = clientIdentifier || `user-${userId || "anon"}`;
 
     // Check if already voted
@@ -728,18 +751,20 @@ export const kbService = {
       }
     }
 
-    return kbService.getArticleByIdentifier(existing.id, clientId);
+    return kbService.getArticleByIdentifier(existing.id, clientId, user);
   },
 
   /**
    * Get related articles
    */
-  getRelatedArticles: async (identifier) => {
-    const existing = await kbService.getArticleByIdentifier(identifier);
+  getRelatedArticles: async (identifier, user = null) => {
+    const existing = await kbService.getArticleByIdentifier(identifier, null, user);
+    const isViewOnly = user ? (await getKbScope(user.role)) === "VIEW" : false;
+    const visibilityClause = isViewOnly ? "AND visibility = 'PUBLIC'" : "";
     const res = await database.query(
       `SELECT id, article_id, title, slug
        FROM kb_articles
-       WHERE status = 'PUBLISHED' AND id != $1 AND (category_id = $2 OR tags && $3)
+       WHERE status = 'PUBLISHED' ${visibilityClause} AND id != $1 AND (category_id = $2 OR tags && $3)
        ORDER BY view_count DESC
        LIMIT 3`,
       [existing.id, existing.category_id, existing.tags]
@@ -751,7 +776,17 @@ export const kbService = {
   /**
    * List KB categories with full metrics (total, published, draft, review, archived)
    */
-  listCategories: async () => {
+  listCategories: async (user = null) => {
+    const isViewOnly = user ? (await getKbScope(user.role)) === "VIEW" : false;
+    const joinExtra = isViewOnly ? "AND a.status = 'PUBLISHED' AND a.visibility = 'PUBLIC'" : "";
+    const draftCols = isViewOnly
+      ? `0::int as draft_count,
+        0::int as in_review_count,
+        0::int as archived_count`
+      : `count(a.id) FILTER (WHERE a.status = 'DRAFT')::int as draft_count,
+        count(a.id) FILTER (WHERE a.status = 'IN_REVIEW')::int as in_review_count,
+        count(a.id) FILTER (WHERE a.status = 'ARCHIVED')::int as archived_count`;
+
     const res = await database.query(`
       SELECT
         c.id,
@@ -765,21 +800,22 @@ export const kbService = {
         u.name as owner_name,
         count(a.id)::int as total_count,
         count(a.id) FILTER (WHERE a.status = 'PUBLISHED')::int as published_count,
-        count(a.id) FILTER (WHERE a.status = 'DRAFT')::int as draft_count,
-        count(a.id) FILTER (WHERE a.status = 'IN_REVIEW')::int as in_review_count,
-        count(a.id) FILTER (WHERE a.status = 'ARCHIVED')::int as archived_count
+        ${draftCols}
       FROM kb_categories c
-      LEFT JOIN kb_articles a ON a.category_id = c.id
+      LEFT JOIN kb_articles a ON a.category_id = c.id ${joinExtra}
       LEFT JOIN users u ON c.owner_id = u.id
       GROUP BY c.id, c.name, c.slug, c.description, c.icon, c.display_order, c.is_active, c.owner_id, u.name
       ORDER BY c.display_order ASC
     `);
 
     // Uncategorized articles count
+    const uncatWhere = isViewOnly
+      ? "WHERE category_id IS NULL AND status = 'PUBLISHED' AND visibility = 'PUBLIC'"
+      : "WHERE category_id IS NULL";
     const uncatRes = await database.query(`
       SELECT count(*)::int as uncat_count
       FROM kb_articles
-      WHERE category_id IS NULL
+      ${uncatWhere}
     `);
     const uncategorizedCount = uncatRes.rows[0]?.uncat_count || 0;
 
@@ -949,8 +985,8 @@ export const kbService = {
   /**
    * Export articles as CSV
    */
-  exportCsv: async (filters) => {
-    const data = await kbService.listArticles({ ...filters, page: 1, pageSize: 1000 });
+  exportCsv: async ({ user = null, ...filters } = {}) => {
+    const data = await kbService.listArticles({ ...filters, user, page: 1, pageSize: 1000 });
     const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, "\"\"")}"`;
 
     const headers = ["Article ID", "Title", "Category", "Status", "Author", "Tags", "Published Date", "Last Updated"];

@@ -131,7 +131,13 @@ export function validateUpdateRolesPayload(body) {
       ["AGENT", agentValue],
       ["CUSTOMER", customerValue],
     ]) {
-      if (roleVal !== undefined && roleVal !== null && typeof roleVal === "string" && roleVal.trim().length > 0) {
+      if (roleVal !== undefined && roleVal !== null) {
+        if (typeof roleVal !== "string" || roleVal.trim().length === 0) {
+          throw new ApiError(
+            422,
+            `Invalid value "${roleVal}" for permission "${id}" (${roleLabel}).`,
+          );
+        }
         if (roleLabel !== "ADMIN" && !allowedOpts.includes(roleVal.trim())) {
           throw new ApiError(
             422,

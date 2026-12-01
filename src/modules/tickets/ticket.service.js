@@ -284,7 +284,7 @@ async function createTicket(data) {
     );
 
     const detail = await ticketRepository.findTicketById(inserted.id, client);
-    return serializeTicket(detail ?? inserted);
+    return serializeTicket(detail ?? inserted, user);
   });
 
   return ticket;
@@ -373,9 +373,9 @@ function buildTicketQueryConditions({ user, viewScope, tab, q, status, priority,
     conditions.push(`t.category_id = ANY($${values.length}::bigint[])`);
   }
 
-  // Assigned Agent filter (Admin-only)
+  // Assigned Agent filter (roles with All tickets scope only)
   if (assignedAgentId !== undefined && assignedAgentId !== "") {
-    if (user.role !== "ADMIN") {
+    if (viewScope !== "ALL") {
       throw new ApiError(403, "Only admins can filter tickets by assigned agent.");
     }
     const cleanAgent = String(assignedAgentId).trim().toLowerCase();
@@ -438,6 +438,9 @@ async function listTickets({
   limit = 20,
 }) {
   const viewScope = await permissions.getTicketScope(user.role, "view_tickets");
+  if (viewScope === "NONE") {
+    throw new ApiError(403, "Forbidden. You do not have permission to view tickets.");
+  }
 
   const { where, values } = buildTicketQueryConditions({
     user,
@@ -472,7 +475,7 @@ async function listTickets({
     baseScope.push(`t.customer_id = $${baseValues.length}`);
   } else if (viewScope === "ASSIGNED") {
     baseValues.push(user.id);
-    baseScope.push(`(t.assigned_agent_id = $${baseValues.length} OR t.assigned_agent_id IS NULL)`);
+    baseScope.push(`t.assigned_agent_id = $${baseValues.length}`);
   } else if (viewScope === "NONE") {
     baseScope.push("FALSE");
   }
@@ -483,6 +486,7 @@ async function listTickets({
     baseValues,
     userId: user.id,
     role: user.role,
+    viewScope,
   });
 
   return {
@@ -725,7 +729,7 @@ async function updateTicket(id, user, data) {
 
     if (Object.keys(fields).length === 0) {
       const current = await ticketRepository.findTicketById(id, client);
-      return serializeTicket(current ?? row);
+      return serializeTicket(current ?? row, user);
     }
 
     const updated = await ticketRepository.updateTicketFields(
@@ -745,7 +749,7 @@ async function updateTicket(id, user, data) {
       );
     }
 
-    return serializeTicket(updated ?? row);
+    return serializeTicket(updated ?? row, user);
   });
 
   return changes;
@@ -831,14 +835,6 @@ async function updateTicketAssignment(id, user, assignedAgentId) {
     throw new ApiError(
       403,
       "Forbidden. You do not have permission to assign tickets.",
-    );
-  }
-
-  // Agent self-assign check (can claim unassigned to self)
-  if (user.role === "AGENT" && String(assignedAgentId) !== String(user.id)) {
-    throw new ApiError(
-      403,
-      "Support agents may only assign tickets to themselves.",
     );
   }
 
@@ -967,10 +963,6 @@ async function bulkUpdateAssignment(ticketIds, assignedAgentId, user) {
   const canAssign = await permissions.hasPermission(user.role, "assign_reassign_tickets");
   if (!canAssign) {
     throw new ApiError(403, "Forbidden. You do not have permission to assign tickets.");
-  }
-
-  if (user.role === "AGENT" && assignedAgentId !== null && String(assignedAgentId) !== String(user.id)) {
-    throw new ApiError(403, "Forbidden. Support agents may only assign tickets to themselves.");
   }
 
   const successfulIds = [];

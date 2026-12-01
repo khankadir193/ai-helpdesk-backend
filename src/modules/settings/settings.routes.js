@@ -90,10 +90,13 @@ router.post("/sessions/revoke-others", settingsController.revokeOtherSessions);
 
 // ---------------------------------------------------------------------------
 // 3. Team settings
+//    GET allowed when workspace_settings (billing_security_settings) OR
+//    member_management (invite_members) is granted (matches the Team tab).
+//    PATCH requires workspace_settings (write level).
 // ---------------------------------------------------------------------------
 router.get(
   "/team",
-  authorizePermission("billing_security_settings"),
+  authorizePermission(["billing_security_settings", "invite_members"]),
   settingsController.getTeam
 );
 router.patch(
@@ -111,15 +114,18 @@ router.patch("/notifications", settingsController.patchNotifications);
 
 // ---------------------------------------------------------------------------
 // 5. AI settings
+//    GET + preview allowed when workspace_settings (billing_security_settings)
+//    OR ai_tools is granted (matches the AI tab).
+//    PATCH requires workspace_settings (write level).
 // ---------------------------------------------------------------------------
 router.get(
   "/ai",
-  authorizePermission("billing_security_settings"),
+  authorizePermission(["billing_security_settings", "ai_tools"]),
   settingsController.getAi
 );
 router.get(
   "/ai/preview",
-  authorizePermission("billing_security_settings"),
+  authorizePermission(["billing_security_settings", "ai_tools"]),
   settingsController.getAiPreview
 );
 router.patch(

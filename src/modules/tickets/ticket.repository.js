@@ -213,17 +213,13 @@ async function countTickets({ where, values }, executor = database) {
  * @param {object} [executor]
  * @returns {Promise<{ all: number, mine: number, unassigned: number }>}
  */
-async function getTabCounts({ baseWhere, baseValues, userId, role }, executor = database) {
-  let mineFilter;
-  let unassignedFilter;
-
-  if (role === "CUSTOMER") {
-    mineFilter = `t.customer_id = '${userId}'`;
-    unassignedFilter = "FALSE";
-  } else {
-    mineFilter = `t.assigned_agent_id = '${userId}'`;
-    unassignedFilter = "t.assigned_agent_id IS NULL";
-  }
+async function getTabCounts({ baseWhere, baseValues, userId, role, viewScope = "ALL" }, executor = database) {
+  const values = [...baseValues, userId];
+  const userIdx = values.length;
+  const mineFilter = role === "CUSTOMER"
+    ? `t.customer_id = $${userIdx}`
+    : `t.assigned_agent_id = $${userIdx}`;
+  const unassignedFilter = viewScope === "ALL" ? "t.assigned_agent_id IS NULL" : "FALSE";
 
   const query = `
     SELECT
@@ -237,7 +233,7 @@ async function getTabCounts({ baseWhere, baseValues, userId, role }, executor = 
     WHERE ${baseWhere}
   `;
 
-  const { rows } = await executor.query(query, baseValues);
+  const { rows } = await executor.query(query, values);
   return {
     all: rows[0]?.all_count ?? 0,
     mine: rows[0]?.mine_count ?? 0,

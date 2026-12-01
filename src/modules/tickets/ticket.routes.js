@@ -26,7 +26,11 @@ const authorizeTicketCreation = authorizePermission("create_tickets");
 // 1. Static and collection-level endpoints (MUST be defined before /:id)
 
 // GET /export - Export tickets matching filters to RFC 4180 CSV
-router.get("/export", ticketController.exportTicketsCsv);
+router.get(
+  "/export",
+  authorizePermission("view_tickets"),
+  ticketController.exportTicketsCsv,
+);
 
 // GET /customers - Search active customers for autocomplete in TicketForm
 router.get("/customers", ticketController.searchCustomers);
@@ -60,12 +64,17 @@ router.post(
 );
 
 // GET / - List tickets scoped by role and query filters
-router.get("/", ticketController.listTickets);
+router.get("/", authorizePermission("view_tickets"), ticketController.listTickets);
 
 // 2. Resource-level endpoints parameterized by /:id
 
 // GET /:id - Retrieve one ticket (ownership-scoped inside service)
-router.get("/:id", validateTicketId, ticketController.getTicketById);
+router.get(
+  "/:id",
+  authorizePermission("view_tickets"),
+  validateTicketId,
+  ticketController.getTicketById,
+);
 
 // PATCH /:id - Edit ticket details (role- and state-scoped in service)
 router.patch(

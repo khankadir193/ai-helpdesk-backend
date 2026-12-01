@@ -618,9 +618,17 @@ test("agent dashboard covers exactly the assigned tickets in all statuses", asyn
   assert.equal(dashboard.ticket_volume.total_created, 4);
   assert.equal(dashboard.ticket_volume.total_resolved, 1);
 
-  // Admin-only sections must not leak into agent dashboards.
+  // Category counts require ALL ticket visibility; agent workload follows
+  // the saved view_reports permission (Own performance -> requester only).
   assert.equal(dashboard.category_counts, undefined);
-  assert.equal(dashboard.agent_workload, undefined);
+  assert.ok(Array.isArray(dashboard.agent_workload));
+  assert.equal(dashboard.agent_workload.length, 1);
+  assert.equal(dashboard.agent_workload[0].agent_id, String(agent1User.id));
+  assert.equal(dashboard.agent_workload[0].total_assigned, 4);
+  assert.equal(dashboard.agent_workload[0].open, 2);
+  assert.equal(dashboard.agent_workload[0].in_progress, 1);
+  assert.equal(dashboard.agent_workload[0].resolved, 1);
+  assert.equal(dashboard.agent_workload[0].closed, 0);
 });
 
 test("agent dashboards are isolated between agents", async () => {
@@ -859,6 +867,87 @@ test("dashboard reads never modify tickets", async () => {
   ).body.data.ticket;
 
   assert.deepEqual(detailAfter, detailBefore);
+});
+
+// ---------------------------------------------------------------------------
+// Tests: Matrix-driven Reports & analytics (view_reports) and date filtering
+// ---------------------------------------------------------------------------
+
+test("agent_workload follows saved view_reports matrix dynamically for AGENT and CUSTOMER", async () => {
+  const rolesRes = await request("/api/v1/team/roles", { cookie: adminCookie });
+  assert.equal(rolesRes.status, 200);
+  const origViewReports = rolesRes.body.data.permissions.find(
+    (p) => p.id === "view_reports",
+  );
+  assert.ok(origViewReports, "view_reports must exist in matrix");
+
+  const patchViewReports = async (agentVal, customerVal) => {
+    const res = await request("/api/v1/team/roles", {
+      method: "PATCH",
+      cookie: adminCookie,
+      body: {
+        permissions: [
+          {
+            id: "view_reports",
+            agent_value: agentVal,
+            customer_value: customerVal,
+          },
+        ],
+      },
+    });
+    assert.equal(res.status, 200);
+  };
+
+  try {
+    // 1. AGENT -> Workspace (all agents), CUSTOMER -> Workspace (all agents)
+    await patchViewReports("Workspace", "Workspace");
+    const agentWs = await request("/api/v1/dashboard", { cookie: agent1Cookie });
+    assert.equal(agentWs.status, 200);
+    assert.ok(agentWs.body.data.dashboard.agent_workload.length >= 3);
+    assert.ok(
+      agentWs.body.data.dashboard.agent_workload.some(
+        (a) => a.agent_id === String(agent2User.id),
+      ),
+    );
+
+    const custWs = await request("/api/v1/dashboard", { cookie: customer1Cookie });
+    assert.equal(custWs.status, 200);
+    assert.ok(custWs.body.data.dashboard.agent_workload.length >= 3);
+
+    // 2. AGENT -> Not allowed (omitted), CUSTOMER -> Own performance ([] since non-agent excluded)
+    await patchViewReports("Not allowed", "Own performance");
+    const agentNone = await request("/api/v1/dashboard", { cookie: agent1Cookie });
+    assert.equal(agentNone.status, 200);
+    assert.equal(agentNone.body.data.dashboard.agent_workload, undefined);
+
+    const custOwn = await request("/api/v1/dashboard", { cookie: customer1Cookie });
+    assert.equal(custOwn.status, 200);
+    assert.deepEqual(custOwn.body.data.dashboard.agent_workload, []);
+  } finally {
+    await patchViewReports(
+      origViewReports.values.AGENT,
+      origViewReports.values.CUSTOMER,
+    );
+  }
+});
+
+test("agent_workload respects dashboard date range filters", async () => {
+  // Future range where no tickets exist yields zero counts for active agents
+  const res = await request(
+    "/api/v1/dashboard?startDate=2099-01-01&endDate=2099-01-07",
+    { cookie: adminCookie },
+  );
+  assert.equal(res.status, 200);
+  const workload = res.body.data.dashboard.agent_workload;
+  assert.ok(Array.isArray(workload) && workload.length >= 1);
+  for (const row of workload) {
+    assert.equal(row.total_assigned, 0);
+    assert.equal(row.open, 0);
+    assert.equal(row.in_progress, 0);
+    assert.equal(row.resolved, 0);
+    assert.equal(row.closed, 0);
+    assert.equal(row.avg_first_response_hours, null);
+  }
 });
 
 // ---------------------------------------------------------------------------

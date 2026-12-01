@@ -50,17 +50,32 @@ function normalizeMinLevel(minLevel) {
   return Number.POSITIVE_INFINITY;
 }
 
+/**
+ * Supports either a single permissionId string or an array of permission entries
+ * (OR semantics: granted if any entry meets its minimum level).
+ * Each entry in an array may be a string `permissionId` (uses `minLevel`) or
+ * `{ permissionId, minLevel }`.
+ */
 function authorizePermission(permissionId, minLevel = 1) {
-  const min = normalizeMinLevel(minLevel);
+  const defaultMin = normalizeMinLevel(minLevel);
+  const requirements = Array.isArray(permissionId)
+    ? permissionId.map((entry) =>
+        typeof entry === "string"
+          ? { permissionId: entry, min: defaultMin }
+          : {
+              permissionId: entry?.permissionId,
+              min: normalizeMinLevel(entry?.minLevel ?? minLevel),
+            },
+      )
+    : [{ permissionId, min: defaultMin }];
+
   return async (req, _res, next) => {
     try {
       if (!req.user) {
         return next(new ApiError(401, "Authentication required. Please log in."));
       }
 
-      const { level } = await resolvePermissionAccess(req.user.role, permissionId);
-
-      if (level < min) {
+      if (requirements.length === 0) {
         return next(
           new ApiError(
             403,
@@ -69,7 +84,22 @@ function authorizePermission(permissionId, minLevel = 1) {
         );
       }
 
-      next();
+      for (const reqItem of requirements) {
+        const { level } = await resolvePermissionAccess(
+          req.user.role,
+          reqItem.permissionId,
+        );
+        if (level >= reqItem.min) {
+          return next();
+        }
+      }
+
+      return next(
+        new ApiError(
+          403,
+          "Forbidden. You do not have permission to perform this action.",
+        ),
+      );
     } catch (error) {
       next(error);
     }

@@ -490,37 +490,48 @@ async function updateRolesAndPermissions(user, permissions) {
     }
   }
 
-  // Upsert into team_role_permissions
-  for (const perm of permissions) {
-    const stored = storedMap.get(perm.id);
-    const adminValue =
-      stored?.admin_value || DEFAULTS_BY_ID.get(perm.id)?.ADMIN || "Allowed";
-    // Missing role values keep their stored value, then the catalog default,
-    // so a partial payload can never wipe an existing configuration.
-    const agentValue = isValidPermissionValue(perm.agent_value)
-      ? perm.agent_value
-      : stored?.agent_value ||
-        DEFAULTS_BY_ID.get(perm.id)?.AGENT ||
-        "Not allowed";
-    const customerValue = isValidPermissionValue(perm.customer_value)
-      ? perm.customer_value
-      : stored?.customer_value ||
-        DEFAULTS_BY_ID.get(perm.id)?.CUSTOMER ||
-        "Not allowed";
-    // Legacy column: keep whatever is stored; neutral default for new rows.
-    const managerValue = stored?.manager_value || "Not allowed";
+  // Upsert into team_role_permissions atomically so concurrent Admin edits
+  // settle deterministically (last-write-wins without row-level interleaving).
+  const client = await database.connect();
+  try {
+    await client.query("BEGIN");
+    for (const perm of permissions) {
+      const stored = storedMap.get(perm.id);
+      const adminValue =
+        stored?.admin_value || DEFAULTS_BY_ID.get(perm.id)?.ADMIN || "Allowed";
+      // Missing role values keep their stored value, then the catalog default,
+      // so a partial payload can never wipe an existing configuration.
+      const agentValue = isValidPermissionValue(perm.agent_value)
+        ? perm.agent_value
+        : stored?.agent_value ||
+          DEFAULTS_BY_ID.get(perm.id)?.AGENT ||
+          "Not allowed";
+      const customerValue = isValidPermissionValue(perm.customer_value)
+        ? perm.customer_value
+        : stored?.customer_value ||
+          DEFAULTS_BY_ID.get(perm.id)?.CUSTOMER ||
+          "Not allowed";
+      // Legacy column: keep whatever is stored; neutral default for new rows.
+      const managerValue = stored?.manager_value || "Not allowed";
 
-    await database.query(
-      `INSERT INTO team_role_permissions
-         (permission_id, admin_value, manager_value, agent_value, customer_value, updated_at)
-       VALUES ($1, $2, $3, $4, $5, now())
-       ON CONFLICT (permission_id) DO UPDATE SET
-         admin_value = EXCLUDED.admin_value,
-         agent_value = EXCLUDED.agent_value,
-         customer_value = EXCLUDED.customer_value,
-         updated_at = now()`,
-      [perm.id, adminValue, managerValue, agentValue, customerValue],
-    );
+      await client.query(
+        `INSERT INTO team_role_permissions
+           (permission_id, admin_value, manager_value, agent_value, customer_value, updated_at)
+         VALUES ($1, $2, $3, $4, $5, now())
+         ON CONFLICT (permission_id) DO UPDATE SET
+           admin_value = EXCLUDED.admin_value,
+           agent_value = EXCLUDED.agent_value,
+           customer_value = EXCLUDED.customer_value,
+           updated_at = now()`,
+        [perm.id, adminValue, managerValue, agentValue, customerValue],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
 
   invalidateCache();

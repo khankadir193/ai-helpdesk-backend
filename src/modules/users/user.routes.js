@@ -1,6 +1,6 @@
 import express from "express";
 import authenticate from "../../middleware/authenticate.js";
-import authorize from "../../middleware/authorize.js";
+import authorizePermission from "../../middleware/authorizePermission.js";
 import userController from "./user.controller.js";
 
 const router = express.Router();
@@ -10,8 +10,12 @@ const router = express.Router();
 // the middleware (role is never client-supplied).
 router.use(authenticate);
 
-// GET /agents - Admin only: active support-agent directory for assignment.
-// No user-management write operations are exposed by this module.
-router.get("/agents", authorize("ADMIN"), userController.listAgents);
+// GET /agents - Active support-agent directory for ticket assignment.
+// Governed by the saved assign_reassign_tickets permission.
+router.get(
+  "/agents",
+  authorizePermission("assign_reassign_tickets"),
+  userController.listAgents,
+);
 
 export default router;
