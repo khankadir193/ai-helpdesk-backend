@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -17,6 +18,7 @@ import kbRouter from "./modules/kb/kb.routes.js";
 import settingsRouter from "./modules/settings/settings.routes.js";
 import teamRouter from "./modules/team/team.routes.js";
 import notificationRouter from "./modules/notifications/notification.routes.js";
+import searchRouter from "./modules/search/search.routes.js";
 
 const app = express();
 
@@ -32,6 +34,15 @@ app.set("trust proxy", 1);
 // ---------------------------------------------------------------------------
 app.disable("x-powered-by");
 app.use(helmet());
+app.use((req, res, next) => {
+  const incomingId = req.get("x-request-id");
+  req.id =
+    typeof incomingId === "string" && incomingId.trim() && incomingId.length <= 128
+      ? incomingId.trim()
+      : crypto.randomUUID();
+  res.setHeader("X-Request-Id", req.id);
+  next();
+});
 
 // ---------------------------------------------------------------------------
 // CORS
@@ -147,6 +158,7 @@ v1Router.use("/kb", kbRouter);
 v1Router.use("/settings", settingsRouter);
 v1Router.use("/team", teamRouter);
 v1Router.use("/notifications", notificationRouter);
+v1Router.use("/search", searchRouter);
 
 app.use("/api/v1", v1Router);
 

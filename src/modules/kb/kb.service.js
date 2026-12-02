@@ -1,6 +1,11 @@
 import database from "../../config/database.js";
 import ApiError from "../../utils/ApiError.js";
 import aiProvider from "../ai/ai.provider.js";
+import {
+  assertAiEnabled,
+  loadRuntimeAiSettings,
+  redactSensitiveData,
+} from "../ai/aiSettingsHelper.js";
 import { getKbScope } from "../../utils/permissions.js";
 
 /**
@@ -958,13 +963,20 @@ export const kbService = {
    * Provider runtime failures (429/502/504) are surfaced via ApiError.
    */
   generateAiSuggestion: async ({ title = "", summary = "", content = "" } = {}) => {
-    const cleanTitle = String(title || "").trim().slice(0, 200);
-    const cleanSummary = String(summary || "").trim().slice(0, 500);
-    const cleanSnippet = String(content || "")
+    const aiSettings = await loadRuntimeAiSettings();
+    assertAiEnabled(aiSettings);
+
+    const rawTitle = String(title || "").trim().slice(0, 200);
+    const rawSummary = String(summary || "").trim().slice(0, 500);
+    const rawSnippet = String(content || "")
       .replace(/<[^>]*>/g, " ")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 800);
+
+    const cleanTitle = aiSettings.redact_sensitive ? redactSensitiveData(rawTitle) : rawTitle;
+    const cleanSummary = aiSettings.redact_sensitive ? redactSensitiveData(rawSummary) : rawSummary;
+    const cleanSnippet = aiSettings.redact_sensitive ? redactSensitiveData(rawSnippet) : rawSnippet;
 
     const buildFallback = () => {
       if (/duplicate|charge|refund|bill/i.test(cleanTitle)) {

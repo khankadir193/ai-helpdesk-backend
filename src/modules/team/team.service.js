@@ -2,6 +2,8 @@
  * Team Service — End-to-end data processing for Team Performance,
  * Roles & Permissions, Invitations, and Member directory.
  */
+import crypto from "node:crypto";
+import bcrypt from "bcrypt";
 import database from "../../config/database.js";
 import ApiError from "../../utils/ApiError.js";
 import { sendInvitationEmail } from "../../utils/mailer.js";
@@ -12,8 +14,24 @@ import {
   hasPermission,
   getReportScope,
   getRolesMatrixScope,
+  getUserEffectivePermissions,
+  getUserPermissionScopes,
   invalidateCache,
 } from "../../utils/permissions.js";
+
+function hashInvitationToken(rawToken) {
+  return crypto.createHash("sha256").update(String(rawToken)).digest("hex");
+}
+
+function generateInvitationTokens() {
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  const tokenHash = hashInvitationToken(rawToken);
+  return {
+    rawToken,
+    tokenHash,
+    storedToken: `sha256:${tokenHash}`,
+  };
+}
 
 const SLA_MET_EXPR = `(
   (t.priority = 'URGENT' AND EXTRACT(EPOCH FROM (t.resolved_at - t.created_at)) / 3600 <= 4)  OR
@@ -222,6 +240,15 @@ async function getTeamPerformance(user, query = {}) {
        WHERE resolved_at IS NOT NULL
          AND resolved_at >= $1 AND resolved_at <= $2
        GROUP BY assigned_agent_id
+     ),
+     agent_csat AS (
+       SELECT COALESCE(r.assigned_agent_id, t.assigned_agent_id) AS agent_id,
+              AVG(r.rating) AS csat_avg,
+              COUNT(r.id)::int AS csat_count
+       FROM ticket_ratings r
+       JOIN tickets t ON t.id = r.ticket_id
+       WHERE r.created_at >= $1 AND r.created_at <= $2
+       GROUP BY COALESCE(r.assigned_agent_id, t.assigned_agent_id)
      )
      SELECT
        u.id::text AS agent_id,
@@ -231,23 +258,29 @@ async function getTeamPerformance(user, query = {}) {
        aar.avg_first_resp_hours,
        art.avg_res_hours,
        COUNT(t.id) FILTER (WHERE t.resolved_at IS NOT NULL AND (${SLA_MET_EXPR}))::int AS sla_met_count,
-       COUNT(t.id) FILTER (WHERE t.resolved_at IS NOT NULL)::int AS resolved_with_sla
+       COUNT(t.id) FILTER (WHERE t.resolved_at IS NOT NULL)::int AS resolved_with_sla,
+       ac.csat_avg,
+       COALESCE(ac.csat_count, 0)::int AS csat_count
      FROM users u
      LEFT JOIN tickets t ON t.assigned_agent_id = u.id AND t.created_at >= $1 AND t.created_at <= $2
      LEFT JOIN agent_avg_resp aar ON aar.assigned_agent_id = u.id
      LEFT JOIN agent_open ao ON ao.assigned_agent_id = u.id
      LEFT JOIN agent_res_time art ON art.assigned_agent_id = u.id
+     LEFT JOIN agent_csat ac ON ac.agent_id = u.id
      WHERE u.role = 'AGENT' AND u.is_active = TRUE
      ${ownScope ? "AND u.id = $3" : ""}
-     GROUP BY u.id, u.name, ao.open_count, aar.avg_first_resp_hours, art.avg_res_hours
-     HAVING COUNT(t.id) > 0
+     GROUP BY u.id, u.name, ao.open_count, aar.avg_first_resp_hours, art.avg_res_hours, ac.csat_avg, ac.csat_count
+     HAVING COUNT(t.id) > 0 OR COALESCE(ac.csat_count, 0) > 0
      ORDER BY COUNT(t.id) FILTER (WHERE t.status IN ('RESOLVED','CLOSED')) DESC, u.name ASC`,
     p,
   );
 
+  let totalCsatResponses = 0;
   const agents = agentPerfRows.map((r) => {
     const resolvedWithSla = toInt(r.resolved_with_sla);
     const slaMet = toInt(r.sla_met_count);
+    const csatCount = toInt(r.csat_count);
+    totalCsatResponses += csatCount;
     return {
       agent_id: r.agent_id,
       agent_name: r.agent_name,
@@ -256,7 +289,8 @@ async function getTeamPerformance(user, query = {}) {
       avg_first_response_hours: toFloat(r.avg_first_resp_hours),
       avg_resolution_hours: toFloat(r.avg_res_hours),
       sla_met_pct: resolvedWithSla > 0 ? Math.round((slaMet / resolvedWithSla) * 100) : null,
-      csat_avg: null,
+      csat_avg: csatCount > 0 ? toFloat(r.csat_avg) : null,
+      csat_responses: csatCount,
     };
   });
 
@@ -290,7 +324,9 @@ async function getTeamPerformance(user, query = {}) {
       total_agents: totalAgentsCount,
       active_agents: agents.length,
       meta_text: `${agents.length} of ${totalAgentsCount} agents`,
-      footnote: "SLA = resolved within the configured target. Customer satisfaction ratings are not collected in this workspace.",
+      footnote: totalCsatResponses > 0
+        ? "SLA = resolved within the configured target. CSAT = average customer rating (1-5)."
+        : "SLA = resolved within the configured target. Customer satisfaction ratings have not been collected in this period.",
     },
   };
 }
@@ -648,13 +684,13 @@ async function createInvitation(user, { email, role, team }) {
     throw new ApiError(409, "An active invitation has already been sent to this work email address.");
   }
 
-  const token = `tok_inv_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+  const { rawToken, tokenHash, storedToken } = generateInvitationTokens();
 
   const { rows: inserted } = await database.query(
-    `INSERT INTO team_invitations (email, role, team, invited_by, status, token, expires_at)
-     VALUES ($1, $2, $3, $4, 'PENDING', $5, now() + interval '7 days')
-     RETURNING id::text, email, role, team, status, token, expires_at, created_at`,
-    [email, role, team, user.id, token],
+    `INSERT INTO team_invitations (email, role, team, invited_by, status, token, token_hash, expires_at)
+     VALUES ($1, $2, $3, $4, 'PENDING', $5, $6, now() + interval '7 days')
+     RETURNING id::text, email, role, team, status, expires_at, created_at`,
+    [email, role, team, user.id, storedToken, tokenHash],
   );
 
   // Update pending_invites_count in team_settings
@@ -668,12 +704,12 @@ async function createInvitation(user, { email, role, team }) {
   // Send the invitation email and report the REAL delivery outcome.
   // Awaited on purpose — the API response must never claim "sent" for an
   // email that failed (see email_delivery below).
-  const { token: inviteToken, ...invitation } = inserted[0];
+  const invitation = inserted[0];
   const email_delivery = await sendInvitationEmail({
     to: invitation.email,
     role: invitation.role,
     team: invitation.team,
-    token: inviteToken,
+    token: rawToken,
     expiresAt: invitation.expires_at,
   });
 
@@ -796,28 +832,222 @@ async function resendInvitation(user, invitationId) {
     throw new ApiError(404, INVITATION_NOT_FOUND_MESSAGE);
   }
 
+  const { rawToken, tokenHash, storedToken } = generateInvitationTokens();
+
   const { rows } = await database.query(
     `UPDATE team_invitations
-     SET expires_at = now() + interval '7 days', updated_at = now()
-     WHERE id = $1 AND status = 'PENDING'
-     RETURNING id::text, email, role, team, status, token, expires_at`,
-    [invitationId],
+     SET token = $1,
+         token_hash = $2,
+         expires_at = now() + interval '7 days',
+         updated_at = now()
+     WHERE id = $3 AND status = 'PENDING'
+     RETURNING id::text, email, role, team, status, expires_at`,
+    [storedToken, tokenHash, invitationId],
   );
 
   if (rows.length === 0) {
     throw new ApiError(404, INVITATION_NOT_FOUND_MESSAGE);
   }
 
-  const { token, ...invitation } = rows[0];
+  const invitation = rows[0];
   const email_delivery = await sendInvitationEmail({
     to: invitation.email,
     role: invitation.role,
     team: invitation.team,
-    token,
+    token: rawToken,
     expiresAt: invitation.expires_at,
   });
 
   return { ...invitation, email_delivery };
+}
+
+/**
+ * Validate a public invitation token without consuming it.
+ */
+async function validateInvitationToken(rawToken) {
+  const token = typeof rawToken === "string" ? rawToken.trim() : "";
+  if (!token) {
+    return {
+      valid: false,
+      state: "invalid",
+      message: "Invitation token is missing.",
+    };
+  }
+
+  const tokenHash = hashInvitationToken(token);
+  const { rows } = await database.query(
+    `SELECT id, email, role, team, status, expires_at
+     FROM team_invitations
+     WHERE token_hash = $1
+     LIMIT 1`,
+    [tokenHash],
+  );
+
+  if (rows.length === 0) {
+    return {
+      valid: false,
+      state: "invalid",
+      message: "This invitation link is invalid or does not exist.",
+    };
+  }
+
+  const inv = rows[0];
+  if (inv.status === "ACCEPTED") {
+    return {
+      valid: false,
+      state: "used",
+      message: "This invitation has already been accepted. Please sign in.",
+    };
+  }
+  if (inv.status === "REVOKED") {
+    return {
+      valid: false,
+      state: "revoked",
+      message: "This invitation has been revoked by an administrator.",
+    };
+  }
+  if (inv.status === "EXPIRED" || new Date(inv.expires_at).getTime() <= Date.now()) {
+    return {
+      valid: false,
+      state: "expired",
+      message: "This invitation has expired. Ask an administrator to resend it.",
+    };
+  }
+
+  const { rows: existingUsers } = await database.query(
+    "SELECT 1 FROM users WHERE lower(email) = lower($1) LIMIT 1",
+    [inv.email],
+  );
+  if (existingUsers.length > 0) {
+    return {
+      valid: false,
+      state: "used",
+      message: "An account for this email already exists. Please sign in.",
+    };
+  }
+
+  return {
+    valid: true,
+    state: "pending",
+    invitation: {
+      email: inv.email,
+      role: inv.role,
+      team: inv.team,
+      expires_at: inv.expires_at,
+    },
+  };
+}
+
+/**
+ * Accept a pending invitation in a transaction: single-use, 7-day expiry,
+ * role taken strictly from the DB invitation row.
+ */
+async function acceptInvitation({ token, name, password }) {
+  const tokenHash = hashInvitationToken(token);
+  const passwordHash = await bcrypt.hash(password, 12);
+
+  const client = await database.connect();
+  let createdUser;
+  try {
+    await client.query("BEGIN");
+
+    const { rows: invRows } = await client.query(
+      `SELECT id, email, role, team, status, expires_at
+       FROM team_invitations
+       WHERE token_hash = $1
+       FOR UPDATE`,
+      [tokenHash],
+    );
+
+    if (invRows.length === 0) {
+      throw new ApiError(404, "This invitation link is invalid.");
+    }
+
+    const inv = invRows[0];
+    if (inv.status === "ACCEPTED") {
+      throw new ApiError(409, "This invitation has already been used.");
+    }
+    if (inv.status === "REVOKED") {
+      throw new ApiError(410, "This invitation has been revoked.");
+    }
+    if (inv.status === "EXPIRED" || new Date(inv.expires_at).getTime() <= Date.now()) {
+      await client.query(
+        "UPDATE team_invitations SET status = 'EXPIRED', updated_at = now() WHERE id = $1",
+        [inv.id],
+      );
+      await client.query("COMMIT");
+      throw new ApiError(410, "This invitation has expired.");
+    }
+
+    const { rows: dupUsers } = await client.query(
+      "SELECT 1 FROM users WHERE lower(email) = lower($1) LIMIT 1",
+      [inv.email],
+    );
+    if (dupUsers.length > 0) {
+      throw new ApiError(409, "An account with this email already exists.");
+    }
+
+    const invitedRole = inv.role === "ADMIN" ? "ADMIN" : "AGENT";
+    const jobTitle =
+      invitedRole === "ADMIN" ? "Support Director" : "Customer Support Specialist";
+
+    const { rows: userRows } = await client.query(
+      `INSERT INTO users (name, email, password_hash, role, is_active)
+       VALUES ($1, $2, $3, $4, true)
+       RETURNING id, name, email, role, created_at`,
+      [name.trim(), inv.email.trim().toLowerCase(), passwordHash, invitedRole],
+    );
+    createdUser = userRows[0];
+
+    await client.query(
+      `INSERT INTO user_profiles (user_id, job_title, two_factor_enabled)
+       VALUES ($1, $2, false)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [createdUser.id, jobTitle],
+    );
+
+    await client.query(
+      `UPDATE team_invitations
+       SET status = 'ACCEPTED', accepted_at = now(), updated_at = now()
+       WHERE id = $1`,
+      [inv.id],
+    );
+
+    await client.query(`
+      UPDATE team_settings
+      SET active_members_count = (
+            SELECT COUNT(*)::int FROM users WHERE role IN ('ADMIN', 'AGENT') AND is_active = TRUE
+          ),
+          pending_invites_count = (
+            SELECT COUNT(*)::int FROM team_invitations WHERE status = 'PENDING' AND expires_at > now()
+          ),
+          updated_at = now()
+    `);
+
+    await client.query("COMMIT");
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Ignore rollback error if transaction already ended (e.g. EXPIRED commit above)
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const permissions = await getUserEffectivePermissions(createdUser.role);
+  const permission_scopes = await getUserPermissionScopes(createdUser.role);
+
+  return {
+    id: String(createdUser.id),
+    name: createdUser.name,
+    email: createdUser.email,
+    role: createdUser.role,
+    created_at: createdUser.created_at,
+    permissions,
+    permission_scopes,
+  };
 }
 
 /**
@@ -867,4 +1097,6 @@ export default {
   listMembers,
   resendInvitation,
   revokeInvitation,
+  validateInvitationToken,
+  acceptInvitation,
 };

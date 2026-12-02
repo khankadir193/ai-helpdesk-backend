@@ -38,10 +38,23 @@ const register = asyncHandler(async (req, res) => {
  * Response 200:
  *   { status: "success", data: { user: { id, name, email, role } } }
  */
+function extractClientIp(req) {
+  const raw = req.ip || req.socket?.remoteAddress || "";
+  return String(raw).replace(/^::ffff:/, "").trim() || "Unknown";
+}
+
+function attachSessionMetadata(req, user) {
+  req.session.userId = user.id;
+  req.session.role = user.role;
+  req.session.userAgent = req.get("user-agent") || "";
+  req.session.ipAddress = extractClientIp(req);
+  req.session.lastActiveAt = new Date().toISOString();
+}
+
 const login = asyncHandler(async (req, res) => {
   const { email, password } = req.body;
 
-  const user = await authService.loginUser({ email, password });
+  const result = await authService.loginUser({ email, password });
 
   // Regenerate session ID before writing anything to it.
   // This prevents session fixation: an attacker who set a session cookie
@@ -50,9 +63,25 @@ const login = asyncHandler(async (req, res) => {
     req.session.regenerate((err) => (err ? reject(err) : resolve()));
   });
 
-  // Store only minimal identity data — never the password or its hash.
-  req.session.userId = user.id;
-  req.session.role = user.role;
+  if (result.twoFactorEnabled) {
+    req.session.pending2faUserId = result.id;
+    req.session.pending2faStartedAt = Date.now();
+    await new Promise((resolve, reject) => {
+      req.session.save((err) => (err ? reject(err) : resolve()));
+    });
+
+    return res.status(200).json({
+      status: "success",
+      data: {
+        requires_2fa: true,
+        method: "totp",
+      },
+    });
+  }
+
+  const user = { ...result };
+  delete user.twoFactorEnabled;
+  attachSessionMetadata(req, user);
 
   // Persist the session before sending the response so the cookie is always
   // backed by a stored session when the client receives it.
@@ -60,9 +89,45 @@ const login = asyncHandler(async (req, res) => {
     req.session.save((err) => (err ? reject(err) : resolve()));
   });
 
-  res.status(200).json({
+  return res.status(200).json({
     status: "success",
     data: { user },
+  });
+});
+
+/**
+ * POST /api/v1/auth/login/2fa
+ * Verify a TOTP or single-use recovery code for a pending login session.
+ */
+const login2fa = asyncHandler(async (req, res) => {
+  const pendingUserId = req.session?.pending2faUserId;
+  const startedAt = Number(req.session?.pending2faStartedAt || 0);
+  const TWO_FA_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+
+  if (!pendingUserId || Date.now() - startedAt > TWO_FA_CHALLENGE_TTL_MS) {
+    throw new ApiError(401, "Two-factor challenge expired. Please sign in again.");
+  }
+
+  const { user, used_recovery_code, recovery_codes_remaining } =
+    await authService.verifyLogin2fa(pendingUserId, req.body.code);
+
+  await new Promise((resolve, reject) => {
+    req.session.regenerate((err) => (err ? reject(err) : resolve()));
+  });
+
+  attachSessionMetadata(req, user);
+
+  await new Promise((resolve, reject) => {
+    req.session.save((err) => (err ? reject(err) : resolve()));
+  });
+
+  return res.status(200).json({
+    status: "success",
+    data: {
+      user,
+      used_recovery_code,
+      recovery_codes_remaining,
+    },
   });
 });
 
@@ -123,4 +188,4 @@ const logout = asyncHandler(async (req, res) => {
   });
 });
 
-export default { register, login, me, logout };
+export default { register, login, login2fa, me, logout };

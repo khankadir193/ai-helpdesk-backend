@@ -57,6 +57,7 @@ async function resetAndSeedTestDatabase() {
         kb_articles,
         kb_categories,
         notifications,
+        ticket_ratings,
         ticket_comments,
         ticket_history,
         tickets,
@@ -120,7 +121,9 @@ async function resetAndSeedTestDatabase() {
     }
 
     await database.query("INSERT INTO ai_settings DEFAULT VALUES");
-    await database.query("INSERT INTO team_settings DEFAULT VALUES");
+    await database.query(
+      "INSERT INTO team_settings (assignment_method) VALUES ('MANUAL_TRIAGE')",
+    );
     await database.query(
       "INSERT INTO workspace_settings (owner_id) VALUES ($1)",
       [adminId],

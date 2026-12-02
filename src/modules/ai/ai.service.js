@@ -6,6 +6,12 @@ import commentService from "../comments/comment.service.js";
 import ticketRepository from "../tickets/ticket.repository.js";
 import permissions from "../../utils/permissions.js";
 import { TICKET_PRIORITIES } from "../tickets/ticket.validation.js";
+import {
+  assertAiEnabled,
+  loadRuntimeAiSettings,
+  redactSensitiveData,
+  TONE_PROMPT_GUIDANCE,
+} from "./aiSettingsHelper.js";
 
 const CLASSIFICATION_SUGGESTION_TYPE = "CLASSIFICATION";
 const PRIORITY_SUGGESTION_TYPE = "PRIORITY";
@@ -68,10 +74,14 @@ function serializeSuggestion(row) {
  * @param {Array<{ id: string|number, name: string }>} categories
  * @returns {{ system: string, user: string }}
  */
-function buildClassificationMessages(ticket, categories) {
-  const description = String(ticket.description ?? "")
+function buildClassificationMessages(ticket, categories, options = {}) {
+  const { redactSensitive = true } = options;
+  const rawTitle = String(ticket.title ?? "").trim();
+  const rawDescription = String(ticket.description ?? "")
     .trim()
     .slice(0, MAX_DESCRIPTION_LENGTH);
+  const title = redactSensitive ? redactSensitiveData(rawTitle) : rawTitle;
+  const description = redactSensitive ? redactSensitiveData(rawDescription) : rawDescription;
   const categoryList = categories.map((category) => category.name).join("\n- ");
 
   const system =
@@ -85,7 +95,7 @@ function buildClassificationMessages(ticket, categories) {
     "confidence must be a number from 0 to 1. Never invent categories.";
 
   const user =
-    `Ticket title:\n${ticket.title}\n\n` +
+    `Ticket title:\n${title}\n\n` +
     `Ticket description:\n${description}\n\n` +
     "Allowed active categories (choose exactly one):\n- " +
     `${categoryList}`;
@@ -177,10 +187,14 @@ function validateClassificationResponse(content, categories) {
  * @param {{ title: string, description: string }} ticket
  * @returns {{ system: string, user: string }}
  */
-function buildPriorityMessages(ticket) {
-  const description = String(ticket.description ?? "")
+function buildPriorityMessages(ticket, options = {}) {
+  const { redactSensitive = true } = options;
+  const rawTitle = String(ticket.title ?? "").trim();
+  const rawDescription = String(ticket.description ?? "")
     .trim()
     .slice(0, MAX_DESCRIPTION_LENGTH);
+  const title = redactSensitive ? redactSensitiveData(rawTitle) : rawTitle;
+  const description = redactSensitive ? redactSensitiveData(rawDescription) : rawDescription;
   const priorityList = TICKET_PRIORITIES.join(", ");
 
   const system =
@@ -194,7 +208,7 @@ function buildPriorityMessages(ticket) {
     "confidence must be a number from 0 to 1. Never invent priorities.";
 
   const user =
-    `Ticket title:\n${ticket.title}\n\n` +
+    `Ticket title:\n${title}\n\n` +
     `Ticket description:\n${description}\n\n` +
     `Allowed priorities (choose exactly one):\n- ${priorityList}`;
 
@@ -283,16 +297,23 @@ function validatePriorityResponse(content) {
  * @param {Array<{ message: string, author_role: string }>} comments
  * @returns {{ system: string, user: string }}
  */
-function buildReplyDraftMessages(ticket, comments) {
-  const description = String(ticket.description ?? "")
+function buildReplyDraftMessages(ticket, comments, options = {}) {
+  const { redactSensitive = true, defaultTone = "FRIENDLY_PROFESSIONAL" } = options;
+  const rawTitle = String(ticket.title ?? "").trim();
+  const rawDescription = String(ticket.description ?? "")
     .trim()
     .slice(0, MAX_DESCRIPTION_LENGTH);
+  const title = redactSensitive ? redactSensitiveData(rawTitle) : rawTitle;
+  const description = redactSensitive ? redactSensitiveData(rawDescription) : rawDescription;
+  const toneGuidance =
+    TONE_PROMPT_GUIDANCE[defaultTone] || TONE_PROMPT_GUIDANCE.FRIENDLY_PROFESSIONAL;
 
   const system =
     "You are a support agent writing the next customer-facing reply for a " +
     "help desk ticket. The reply will be reviewed and edited by a human " +
     "agent before it is sent. " +
     "Rules for the draft: " +
+    `- Use a ${toneGuidance} tone. ` +
     "- Base the reply ONLY on the ticket and conversation provided. Never " +
     "invent solutions, reasons, timelines, refunds, or facts. " +
     "- Never claim that an investigation, fix, or any action has already " +
@@ -307,7 +328,7 @@ function buildReplyDraftMessages(ticket, comments) {
 
   const lines = [
     "Ticket title:",
-    ticket.title,
+    title,
     "",
     "Ticket description:",
     description,
@@ -322,16 +343,13 @@ function buildReplyDraftMessages(ticket, comments) {
       "Customer conversation: (no customer-visible comments yet; draft the first reply based on the ticket details above)",
     );
   } else {
-    // Keep the most recent MAX_CONVERSATION_COMMENTS messages, then spend
-    // the total character budget from the newest message backwards so an
-    // oversized thread truncates its oldest turns — the newest context is
-    // the most relevant for the next reply. The kept turns are emitted in
-    // chronological order.
     const turns = [];
     let budget = MAX_CONVERSATION_LENGTH;
     for (const comment of [...comments.slice(-MAX_CONVERSATION_COMMENTS)].reverse()) {
       if (budget <= 0) break;
-      const message = String(comment.message ?? "").slice(0, budget);
+      const rawMessage = String(comment.message ?? "");
+      const sanitized = redactSensitive ? redactSensitiveData(rawMessage) : rawMessage;
+      const message = sanitized.slice(0, budget);
       budget -= message.length;
       const role =
         comment.author_role === "CUSTOMER" ? "Customer" : "Support agent";
@@ -398,10 +416,14 @@ function validateReplyDraftResponse(content) {
  * @param {Array<{ message: string, author_role: string }>} comments
  * @returns {{ system: string, user: string }}
  */
-function buildSummaryMessages(ticket, comments) {
-  const description = String(ticket.description ?? "")
+function buildSummaryMessages(ticket, comments, options = {}) {
+  const { redactSensitive = true } = options;
+  const rawTitle = String(ticket.title ?? "").trim();
+  const rawDescription = String(ticket.description ?? "")
     .trim()
     .slice(0, MAX_DESCRIPTION_LENGTH);
+  const title = redactSensitive ? redactSensitiveData(rawTitle) : rawTitle;
+  const description = redactSensitive ? redactSensitiveData(rawDescription) : rawDescription;
 
   const system =
     "You are a support ticket summarizer for a help desk. Your summary is " +
@@ -437,7 +459,7 @@ function buildSummaryMessages(ticket, comments) {
 
   const lines = [
     "Ticket title:",
-    ticket.title,
+    title,
     "",
     "Ticket description:",
     description,
@@ -453,16 +475,13 @@ function buildSummaryMessages(ticket, comments) {
       "Conversation: (no comments yet; summarize the issue from the ticket details above)",
     );
   } else {
-    // Same trimming strategy as the reply draft: keep the most recent
-    // MAX_CONVERSATION_COMMENTS messages and spend the total character
-    // budget from the newest message backwards so an oversized thread
-    // truncates its oldest turns. The kept turns are emitted in
-    // chronological order.
     const turns = [];
     let budget = MAX_CONVERSATION_LENGTH;
     for (const comment of [...comments.slice(-MAX_CONVERSATION_COMMENTS)].reverse()) {
       if (budget <= 0) break;
-      const message = String(comment.message ?? "").slice(0, budget);
+      const rawMessage = String(comment.message ?? "");
+      const sanitized = redactSensitive ? redactSensitiveData(rawMessage) : rawMessage;
+      const message = sanitized.slice(0, budget);
       budget -= message.length;
       const role =
         comment.author_role === "CUSTOMER" ? "Customer" : "Support agent";
@@ -617,6 +636,9 @@ async function classifyTicket(ticketId, user) {
   }
   await assertAiTicketAccess(row, user);
 
+  const aiSettings = await loadRuntimeAiSettings();
+  assertAiEnabled(aiSettings);
+
   // Active categories for the classifier. Non-admin roles always receive
   // active-only categories, which is exactly what prompt/whitelist need.
   const categories = await categoryService.listCategories({ role: "AGENT" });
@@ -630,6 +652,7 @@ async function classifyTicket(ticketId, user) {
   const messages = buildClassificationMessages(
     { title: row.title, description: row.description },
     categories,
+    { redactSensitive: aiSettings.redact_sensitive },
   );
 
   const { content, model } = await aiProvider.generateCompletion({
@@ -679,6 +702,9 @@ async function suggestTicketPriority(ticketId, user) {
   }
   await assertAiTicketAccess(row, user);
 
+  const aiSettings = await loadRuntimeAiSettings();
+  assertAiEnabled(aiSettings);
+
   // Guard against empty input (docs/07 — AI input is untrusted too). A
   // degraded or hand-migrated row with blank text must fail safely instead
   // of prompting the provider with an empty request.
@@ -691,7 +717,10 @@ async function suggestTicketPriority(ticketId, user) {
     );
   }
 
-  const messages = buildPriorityMessages({ title, description });
+  const messages = buildPriorityMessages(
+    { title, description },
+    { redactSensitive: aiSettings.redact_sensitive },
+  );
 
   const { content, model } = await aiProvider.generateCompletion({
     ...messages,
@@ -745,6 +774,12 @@ async function generateReplyDraft(ticketId, user) {
   }
   await assertAiTicketAccess(row, user);
 
+  const aiSettings = await loadRuntimeAiSettings();
+  assertAiEnabled(aiSettings);
+  if (aiSettings.draft_mode === "OFF") {
+    throw new ApiError(403, "AI reply drafts are turned off in workspace AI settings.");
+  }
+
   // Guard against empty input (docs/07 — AI input is untrusted too), same
   // blank-row protection as the priority suggestion.
   const title = String(row.title ?? "").trim();
@@ -769,6 +804,10 @@ async function generateReplyDraft(ticketId, user) {
       priority: row.priority,
     },
     comments,
+    {
+      redactSensitive: aiSettings.redact_sensitive,
+      defaultTone: aiSettings.default_tone,
+    },
   );
 
   const { content, model } = await aiProvider.generateCompletion({
@@ -817,6 +856,9 @@ async function generateSummary(ticketId, user) {
   }
   await assertAiTicketAccess(row, user);
 
+  const aiSettings = await loadRuntimeAiSettings();
+  assertAiEnabled(aiSettings);
+
   // Guard against empty input (docs/07 — AI input is untrusted too), same
   // blank-row protection as the priority suggestion and reply draft.
   const title = String(row.title ?? "").trim();
@@ -842,6 +884,7 @@ async function generateSummary(ticketId, user) {
       status: row.status,
     },
     comments,
+    { redactSensitive: aiSettings.redact_sensitive },
   );
 
   const { content, model } = await aiProvider.generateCompletion({

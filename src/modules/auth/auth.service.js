@@ -5,6 +5,7 @@ import {
   getUserEffectivePermissions,
   getUserPermissionScopes,
 } from "../../utils/permissions.js";
+import { verifyAndConsumeRecoveryCode, verifyTotpCode } from "../../utils/totp.js";
 
 /** bcrypt work factor — high enough for security, bounded to stay usable */
 const BCRYPT_ROUNDS = 12;
@@ -97,7 +98,12 @@ async function loginUser({ email, password }) {
   const normalisedEmail = normaliseEmail(email);
 
   const { rows } = await database.query(
-    "SELECT id, name, email, role, password_hash, is_active FROM users WHERE lower(email) = $1",
+    `SELECT u.id, u.name, u.email, u.role, u.password_hash, u.is_active,
+            COALESCE(up.two_factor_enabled, false) AS two_factor_enabled,
+            up.two_factor_secret
+     FROM users u
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE lower(u.email) = $1`,
     [normalisedEmail],
   );
 
@@ -117,6 +123,22 @@ async function loginUser({ email, password }) {
     throw new ApiError(401, "Your account has been deactivated.");
   }
 
+  const twoFactorEnabled = Boolean(
+    user.two_factor_enabled &&
+      user.two_factor_secret &&
+      user.two_factor_secret !== "authenticator-app",
+  );
+
+  if (twoFactorEnabled) {
+    return {
+      id: String(user.id),
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      twoFactorEnabled: true,
+    };
+  }
+
   const permissions = await getUserEffectivePermissions(user.role);
   const permission_scopes = await getUserPermissionScopes(user.role);
 
@@ -125,8 +147,77 @@ async function loginUser({ email, password }) {
     name: user.name,
     email: user.email,
     role: user.role,
+    twoFactorEnabled: false,
     permissions,
     permission_scopes,
+  };
+}
+
+/**
+ * Complete login step 2 for 2FA-enabled accounts using either a TOTP code
+ * or a single-use recovery code.
+ */
+async function verifyLogin2fa(userId, code) {
+  const client = await database.connect();
+  let usedRecoveryCode = false;
+  let recoveryCodesRemaining = 0;
+
+  try {
+    await client.query("BEGIN");
+
+    const { rows } = await client.query(
+      `SELECT u.id, u.is_active,
+              up.two_factor_enabled, up.two_factor_secret, up.two_factor_recovery_codes
+       FROM users u
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       WHERE u.id = $1
+       FOR UPDATE OF u`,
+      [userId],
+    );
+
+    if (rows.length === 0 || !rows[0].is_active) {
+      throw new ApiError(401, "Authentication session expired. Please sign in again.");
+    }
+
+    const row = rows[0];
+    if (!row.two_factor_enabled || !row.two_factor_secret) {
+      throw new ApiError(400, "Two-factor authentication is not active for this account.");
+    }
+
+    const recoveryList = Array.isArray(row.two_factor_recovery_codes)
+      ? row.two_factor_recovery_codes
+      : [];
+
+    if (verifyTotpCode(row.two_factor_secret, code)) {
+      recoveryCodesRemaining = recoveryList.length;
+    } else {
+      const recoveryCheck = verifyAndConsumeRecoveryCode(code, recoveryList);
+      if (!recoveryCheck.valid) {
+        throw new ApiError(401, "Invalid verification or recovery code.");
+      }
+      usedRecoveryCode = true;
+      recoveryCodesRemaining = recoveryCheck.remainingHashes.length;
+      await client.query(
+        `UPDATE user_profiles
+         SET two_factor_recovery_codes = $1::jsonb, updated_at = now()
+         WHERE user_id = $2`,
+        [JSON.stringify(recoveryCheck.remainingHashes), userId],
+      );
+    }
+
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const user = await getUserById(userId);
+  return {
+    user,
+    used_recovery_code: usedRecoveryCode,
+    recovery_codes_remaining: recoveryCodesRemaining,
   };
 }
 
@@ -162,4 +253,4 @@ async function getUserById(userId) {
   };
 }
 
-export default { registerUser, loginUser, getUserById };
+export default { registerUser, loginUser, verifyLogin2fa, getUserById };

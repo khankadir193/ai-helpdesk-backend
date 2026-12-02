@@ -133,6 +133,25 @@ export const updateAssignmentOptions = {
 };
 
 /**
+ * Validation schema for POST /api/v1/tickets/:id/rating (CSAT).
+ */
+export const submitRatingSchema = {
+  rating: {
+    required: true,
+  },
+  comment: {
+    type: "string",
+    required: false,
+    maxLength: 500,
+  },
+};
+
+export const submitRatingOptions = {
+  rejectUnknown: true,
+  disallowEmpty: true,
+};
+
+/**
  * Middleware to validate a ticket ID in request parameters.
  * Must be a positive integer matching a BIGINT id.
  */

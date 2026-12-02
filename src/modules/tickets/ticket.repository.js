@@ -42,11 +42,11 @@ async function insertTicket(data, executor = database) {
   const { rows } = await executor.query(
     `INSERT INTO tickets (
        title, description, customer_id, category_id, priority,
-       status, assigned_agent_id, source, tags, attachments
+       status, assigned_agent_id, source, tags, attachments, team
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      RETURNING id, title, description, customer_id, category_id, priority,
-               status, assigned_agent_id, source, tags, attachments,
+               status, assigned_agent_id, source, tags, attachments, team,
                resolved_at, closed_at, created_at, updated_at`,
     [
       data.title,
@@ -59,6 +59,7 @@ async function insertTicket(data, executor = database) {
       data.source || "Email",
       data.tags || [],
       JSON.stringify(data.attachments || []),
+      data.team || null,
     ],
   );
   return rows[0];
@@ -102,7 +103,7 @@ async function insertTicketHistory(entry, executor = database) {
  */
 const TICKET_DETAIL_SELECT = `
     SELECT t.id, t.title, t.description, t.priority, t.status,
-           t.source, t.tags, t.attachments,
+           t.source, t.tags, t.attachments, t.team,
            t.resolved_at, t.closed_at, t.created_at, t.updated_at,
            c.id   AS customer_id,
            c.name AS customer_name,
@@ -112,11 +113,15 @@ const TICKET_DETAIL_SELECT = `
            a.email AS agent_email,
            g.id   AS category_id,
            g.name AS category_name,
-           g.is_active AS category_is_active
+           g.is_active AS category_is_active,
+           tr.rating AS csat_rating,
+           tr.comment AS csat_comment,
+           tr.created_at AS csat_created_at
     FROM tickets t
     JOIN users c       ON c.id = t.customer_id
     LEFT JOIN users a  ON a.id = t.assigned_agent_id
-    LEFT JOIN categories g ON g.id = t.category_id`;
+    LEFT JOIN categories g ON g.id = t.category_id
+    LEFT JOIN ticket_ratings tr ON tr.ticket_id = t.id`;
 
 /**
  * Fetch a single ticket with related entity names.

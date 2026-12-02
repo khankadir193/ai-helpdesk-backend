@@ -281,6 +281,21 @@ const getTicketHistory = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * POST /api/v1/tickets/:id/rating
+ */
+const submitTicketRating = asyncHandler(async (req, res) => {
+  const rating = await ticketService.submitTicketRating(
+    req.params.id,
+    req.user,
+    req.body,
+  );
+  res.status(201).json({
+    status: "success",
+    data: { rating },
+  });
+});
+
 export default {
   createTicket,
   listTickets,
@@ -296,4 +311,5 @@ export default {
   bulkUpdateAssignment,
   bulkDeleteTickets,
   getTicketHistory,
+  submitTicketRating,
 };

@@ -12,6 +12,8 @@ import {
   updateStatusOptions,
   updateAssignmentSchema,
   updateAssignmentOptions,
+  submitRatingSchema,
+  submitRatingOptions,
   validateTicketId,
 } from "./ticket.validation.js";
 
@@ -111,6 +113,14 @@ router.get(
   authorizePermission("ticket_history"),
   validateTicketId,
   ticketController.getTicketHistory,
+);
+
+// POST /:id/rating - Customer CSAT submission on resolved/closed tickets
+router.post(
+  "/:id/rating",
+  validateTicketId,
+  validate(submitRatingSchema, submitRatingOptions),
+  ticketController.submitTicketRating,
 );
 
 export default router;

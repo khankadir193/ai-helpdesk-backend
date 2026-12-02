@@ -4,6 +4,7 @@
 import asyncHandler from "../../utils/asyncHandler.js";
 import teamService from "./team.service.js";
 import {
+  validateAcceptInvitationPayload,
   validateInvitePayload,
   validateRequestChangePayload,
   validateUpdateRolesPayload,
@@ -104,6 +105,37 @@ const revokeInvitation = asyncHandler(async (req, res) => {
   });
 });
 
+const validateInvitation = asyncHandler(async (req, res) => {
+  const result = await teamService.validateInvitationToken(req.query.token);
+  res.status(200).json({
+    status: "success",
+    data: result,
+  });
+});
+
+const acceptInvitation = asyncHandler(async (req, res) => {
+  const payload = validateAcceptInvitationPayload(req.body);
+  const user = await teamService.acceptInvitation(payload);
+
+  // Auto sign-in via a freshly regenerated session
+  await new Promise((resolve, reject) => {
+    req.session.regenerate((err) => (err ? reject(err) : resolve()));
+  });
+  req.session.userId = user.id;
+  req.session.role = user.role;
+  req.session.userAgent = req.get("user-agent") || "";
+  req.session.ipAddress = req.ip || req.socket?.remoteAddress || null;
+  req.session.lastActiveAt = new Date().toISOString();
+  await new Promise((resolve, reject) => {
+    req.session.save((err) => (err ? reject(err) : resolve()));
+  });
+
+  res.status(201).json({
+    status: "success",
+    data: { user },
+  });
+});
+
 export default {
   getPerformance,
   exportPerformanceCsv,
@@ -116,4 +148,6 @@ export default {
   listMembers,
   resendInvitation,
   revokeInvitation,
+  validateInvitation,
+  acceptInvitation,
 };

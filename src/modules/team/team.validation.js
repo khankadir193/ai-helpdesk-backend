@@ -157,3 +157,36 @@ export function validateUpdateRolesPayload(body) {
 
   return sanitized;
 }
+
+/**
+ * Validate invitation acceptance payload (`POST /team/invitations/accept`).
+ */
+export function validateAcceptInvitationPayload(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new ApiError(400, "Request body must be a valid JSON object.");
+  }
+
+  const allowedKeys = new Set(["token", "name", "password"]);
+  for (const key of Object.keys(body)) {
+    if (!allowedKeys.has(key)) {
+      throw new ApiError(422, `Unknown property "${key}" in request body.`);
+    }
+  }
+
+  const token = typeof body.token === "string" ? body.token.trim() : "";
+  if (!token) {
+    throw new ApiError(400, "Invitation token is required.");
+  }
+
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name || name.length > 100) {
+    throw new ApiError(422, "Full name is required (1-100 characters).");
+  }
+
+  const password = typeof body.password === "string" ? body.password : "";
+  if (password.length < 8 || password.length > 72) {
+    throw new ApiError(422, "Password must be between 8 and 72 characters.");
+  }
+
+  return { token, name, password };
+}

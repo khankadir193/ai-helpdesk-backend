@@ -139,6 +139,18 @@ async function getKpis(from, to, agentId) {
     p,
   );
 
+  const csatP = [from, to];
+  const csatAgentClause =
+    agentId != null ? `AND COALESCE(r.assigned_agent_id, t.assigned_agent_id) = $${csatP.push(agentId)}` : "";
+  const { rows: csatRows } = await database.query(
+    `SELECT AVG(r.rating) AS csat_avg, COUNT(r.id)::int AS csat_responses
+     FROM ticket_ratings r
+     JOIN tickets t ON t.id = r.ticket_id
+     WHERE r.created_at >= $1 AND r.created_at <= $2
+       ${csatAgentClause}`,
+    csatP,
+  );
+
   const withinTarget  = toInt(slaRows[0]?.within_target);
   const totalResolved = toInt(slaRows[0]?.total_resolved);
   const slaPct = totalResolved > 0
@@ -149,6 +161,8 @@ async function getKpis(from, to, agentId) {
   const unassignedCount = toInt(openRows[0]?.unassigned);
   const inProgressCount = toInt(openRows[0]?.in_progress);
   const resolvedCount   = toInt(resolvedRows[0]?.count);
+  const csatResponses   = toInt(csatRows[0]?.csat_responses);
+  const csatAvg         = csatResponses > 0 ? toFloat(csatRows[0]?.csat_avg) : null;
 
   return {
     open_tickets:            openCount,
@@ -158,9 +172,8 @@ async function getKpis(from, to, agentId) {
     avg_first_response_hours: toFloat(frRows[0]?.avg_hours),
     avg_resolution_hours:     toFloat(resTimeRows[0]?.avg_hours),
     sla_compliance_pct:       slaPct,
-    // Customer satisfaction ratings are not stored in the schema yet.
-    csat_avg:                 null,
-    csat_responses:           0,
+    csat_avg:                 csatAvg,
+    csat_responses:           csatResponses,
     backlog_summary: {
       open:        openCount,
       unassigned:  unassignedCount,
@@ -278,6 +291,14 @@ async function getAgentPerformance(from, to, agentId) {
        SELECT assigned_agent_id, AVG(first_resp_hours) AS avg_first_resp_hours
        FROM ticket_first_resp
        GROUP BY assigned_agent_id
+     ),
+     agent_csat AS (
+       SELECT COALESCE(r.assigned_agent_id, t.assigned_agent_id) AS agent_id,
+              AVG(r.rating) AS csat_avg
+       FROM ticket_ratings r
+       JOIN tickets t ON t.id = r.ticket_id
+       WHERE r.created_at >= $1 AND r.created_at <= $2
+       GROUP BY COALESCE(r.assigned_agent_id, t.assigned_agent_id)
      )
      SELECT
        u.id::text                                                            AS agent_id,
@@ -285,16 +306,18 @@ async function getAgentPerformance(from, to, agentId) {
        COUNT(t.id) FILTER (WHERE t.status IN ('RESOLVED','CLOSED'))::int   AS resolved,
        aar.avg_first_resp_hours,
        COUNT(t.id) FILTER (WHERE t.resolved_at IS NOT NULL AND (${SLA_MET_EXPR}))::int AS sla_met_count,
-       COUNT(t.id) FILTER (WHERE t.resolved_at IS NOT NULL)::int            AS resolved_with_sla
+       COUNT(t.id) FILTER (WHERE t.resolved_at IS NOT NULL)::int            AS resolved_with_sla,
+       ac.csat_avg
      FROM users u
      LEFT JOIN tickets t
        ON  t.assigned_agent_id = u.id
        AND t.created_at >= $1 AND t.created_at <= $2
      LEFT JOIN agent_avg_resp aar ON aar.assigned_agent_id = u.id
+     LEFT JOIN agent_csat ac ON ac.agent_id = u.id
      WHERE u.role = 'AGENT' AND u.is_active = TRUE
      ${agentClause}
-     GROUP BY u.id, u.name, aar.avg_first_resp_hours
-     HAVING COUNT(t.id) > 0
+     GROUP BY u.id, u.name, aar.avg_first_resp_hours, ac.csat_avg
+     HAVING COUNT(t.id) > 0 OR ac.csat_avg IS NOT NULL
      ORDER BY COUNT(t.id) FILTER (WHERE t.status IN ('RESOLVED','CLOSED')) DESC NULLS LAST,
               u.name ASC`,
     p,
@@ -316,7 +339,7 @@ async function getAgentPerformance(from, to, agentId) {
       sla_met_pct:              resolvedWithSla > 0
         ? Math.round((slaMet / resolvedWithSla) * 100)
         : null,
-      csat_avg:                 null,
+      csat_avg:                 toFloat(row.csat_avg),
     };
   });
 
@@ -329,17 +352,57 @@ async function getAgentPerformance(from, to, agentId) {
 
 /**
  * Customer satisfaction data breakdown (5 stars down to 1 star).
- * No ratings are stored in the schema, so the API reports the feature as
- * unavailable instead of returning sample scores.
+ * Reports the honest "not collected" state when zero ratings exist.
  */
-function getCustomerSatisfaction() {
+async function getCustomerSatisfaction(from, to, agentId) {
+  const p = [from, to];
+  const agentClause =
+    agentId != null ? `AND COALESCE(r.assigned_agent_id, t.assigned_agent_id) = $${p.push(agentId)}` : "";
+
+  const { rows } = await database.query(
+    `SELECT r.rating::int AS stars, COUNT(*)::int AS count
+     FROM ticket_ratings r
+     JOIN tickets t ON t.id = r.ticket_id
+     WHERE r.created_at >= $1 AND r.created_at <= $2
+       ${agentClause}
+     GROUP BY r.rating`,
+    p,
+  );
+
+  const countByStars = new Map();
+  let totalResponses = 0;
+  let weightedSum = 0;
+  for (const row of rows) {
+    const stars = toInt(row.stars);
+    const count = toInt(row.count);
+    countByStars.set(stars, count);
+    totalResponses += count;
+    weightedSum += stars * count;
+  }
+
+  if (totalResponses === 0) {
+    return {
+      available: false,
+      average: null,
+      max_rating: 5,
+      total_responses: 0,
+      distribution: [],
+      note: "Customer satisfaction ratings are not collected in this workspace yet.",
+    };
+  }
+
+  const distribution = [5, 4, 3, 2, 1].map((stars) => ({
+    stars,
+    count: countByStars.get(stars) || 0,
+  }));
+
   return {
-    available: false,
-    average: null,
+    available: true,
+    average: parseFloat((weightedSum / totalResponses).toFixed(2)),
     max_rating: 5,
-    total_responses: 0,
-    distribution: [],
-    note: "Customer satisfaction ratings are not collected in this workspace.",
+    total_responses: totalResponses,
+    distribution,
+    note: `Y: rating · X: responses (0–${totalResponses})`,
   };
 }
 
@@ -368,11 +431,12 @@ async function getAnalytics(user, query = {}) {
     }
   }
 
-  const [kpis, ticketVolume, sla, agentPerformance] = await Promise.all([
+  const [kpis, ticketVolume, sla, agentPerformance, csat] = await Promise.all([
     getKpis(from, to, agentId),
     getTicketVolume(from, to, agentId),
     getSlaBreakdown(from, to, agentId),
     getAgentPerformance(from, to, agentId),
+    getCustomerSatisfaction(from, to, agentId),
   ]);
 
   return {
@@ -381,7 +445,7 @@ async function getAnalytics(user, query = {}) {
     ticket_volume:     ticketVolume,
     sla,
     agent_performance: agentPerformance,
-    csat:              getCustomerSatisfaction(),
+    csat,
   };
 }
 

@@ -74,6 +74,7 @@ function serializeTicket(row, user = null) {
     priority: row.priority,
     status: row.status,
     source: row.source || "Email",
+    team: row.team || null,
     tags: isCustomer ? [] : (Array.isArray(row.tags) ? row.tags : []),
     attachments: parsedAttachments,
     customer_id: customerId ? String(customerId) : null,
@@ -102,6 +103,14 @@ function serializeTicket(row, user = null) {
     closed_at: row.closed_at,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    customer_rating:
+      row.csat_rating != null
+        ? {
+            rating: Number(row.csat_rating),
+            comment: row.csat_comment || null,
+            created_at: row.csat_created_at || null,
+          }
+        : null,
   };
 }
 
@@ -238,7 +247,7 @@ async function createTicket(data) {
     }
   }
 
-  const normalizedPriority = normalizePriority(data.priority);
+  const requestedPriority = data.priority;
   const normalizedStatus = "OPEN";
   const effectiveSource = normalizeSource(data.source, !isStaff ? "Portal" : "Email");
 
@@ -255,18 +264,127 @@ async function createTicket(data) {
   await validateTicketCategory(data.category_id);
 
   const ticket = await ticketRepository.withTransaction(async (client) => {
+    const { rows: settingsRows } = await client.query(
+      `SELECT id, default_team, default_priority, assignment_method,
+              fallback_action, route_available_only, last_assigned_user_id
+       FROM team_settings
+       ORDER BY id ASC
+       LIMIT 1
+       FOR UPDATE`,
+    );
+    const teamSettings = settingsRows[0] || {
+      default_team: "Customer Support",
+      default_priority: "MEDIUM",
+      assignment_method: "MANUAL_TRIAGE",
+      fallback_action: "UNASSIGNED_QUEUE",
+      route_available_only: true,
+      last_assigned_user_id: null,
+    };
+
+    const basePriority = normalizePriority(
+      requestedPriority !== undefined && requestedPriority !== null && requestedPriority !== ""
+        ? requestedPriority
+        : teamSettings.default_priority,
+    );
+    let finalPriority = basePriority;
+    let priorityEscalated = false;
+
+    const effectiveTeam =
+      typeof data.team === "string" && data.team.trim()
+        ? data.team.trim()
+        : teamSettings.default_team || "Customer Support";
+
+    let assignedAgentId = null;
+
+    if (isStaff && data.assigned_agent_id !== undefined && data.assigned_agent_id !== null && data.assigned_agent_id !== "") {
+      const explicitId = validateModelId(data.assigned_agent_id);
+      const explicitAgent = await ticketRepository.findUserById(explicitId, client);
+      if (!explicitAgent) throw new ApiError(404, "Agent not found.");
+      if (explicitAgent.role !== "AGENT" && explicitAgent.role !== "ADMIN") {
+        throw new ApiError(400, "The assigned user must have AGENT role.");
+      }
+      if (!explicitAgent.is_active) {
+        throw new ApiError(400, "Cannot assign a deactivated agent.");
+      }
+      assignedAgentId = String(explicitAgent.id);
+    } else if (
+      teamSettings.assignment_method === "ROUND_ROBIN" ||
+      teamSettings.assignment_method === "LEAST_BUSY"
+    ) {
+      const availabilityClause = teamSettings.route_available_only
+        ? "AND u.is_available = TRUE"
+        : "";
+
+      if (teamSettings.assignment_method === "ROUND_ROBIN") {
+        const { rows: agents } = await client.query(
+          `SELECT u.id
+           FROM users u
+           WHERE u.role = 'AGENT' AND u.is_active = TRUE ${availabilityClause}
+           ORDER BY u.id ASC`,
+        );
+        if (agents.length > 0) {
+          const lastId = teamSettings.last_assigned_user_id
+            ? Number(teamSettings.last_assigned_user_id)
+            : 0;
+          const nextAgent =
+            agents.find((a) => Number(a.id) > lastId) || agents[0];
+          assignedAgentId = String(nextAgent.id);
+        }
+      } else {
+        const { rows: agents } = await client.query(
+          `SELECT u.id,
+                  COUNT(t.id) FILTER (WHERE t.status IN ('OPEN', 'IN_PROGRESS'))::int AS open_count
+           FROM users u
+           LEFT JOIN tickets t ON t.assigned_agent_id = u.id
+           WHERE u.role = 'AGENT' AND u.is_active = TRUE ${availabilityClause}
+           GROUP BY u.id
+           ORDER BY open_count ASC, u.id ASC
+           LIMIT 1`,
+        );
+        if (agents.length > 0) {
+          assignedAgentId = String(agents[0].id);
+        }
+      }
+
+      if (assignedAgentId && teamSettings.id) {
+        await client.query(
+          "UPDATE team_settings SET last_assigned_user_id = $1, updated_at = now() WHERE id = $2",
+          [assignedAgentId, teamSettings.id],
+        );
+      } else if (!assignedAgentId) {
+        if (teamSettings.fallback_action === "TEAM_LEAD") {
+          const { rows: leads } = await client.query(
+            `SELECT id FROM users
+             WHERE role = 'ADMIN' AND is_active = TRUE
+             ORDER BY is_available DESC, id ASC
+             LIMIT 1`,
+          );
+          if (leads.length > 0) {
+            assignedAgentId = String(leads[0].id);
+          }
+        } else if (
+          teamSettings.fallback_action === "AUTO_RESOLVE_WARN" &&
+          (finalPriority === "LOW" || finalPriority === "MEDIUM")
+        ) {
+          finalPriority = "HIGH";
+          priorityEscalated = true;
+        }
+      }
+    }
+
     const inserted = await ticketRepository.insertTicket(
       {
         title,
         description,
         customer_id: finalCustomerId,
         category_id: data.category_id || null,
-        priority: normalizedPriority,
+        priority: finalPriority,
         status: normalizedStatus,
-        assigned_agent_id: null,
+        assigned_agent_id: assignedAgentId,
         source: effectiveSource,
         tags: normalizedTags,
         attachments: [],
+        team: effectiveTeam,
       },
       client,
     );
@@ -282,6 +400,34 @@ async function createTicket(data) {
       },
       client,
     );
+
+    if (assignedAgentId) {
+      await ticketRepository.insertTicketHistory(
+        {
+          ticketId: inserted.id,
+          changedBy: user.id,
+          action: "ASSIGNED",
+          fieldName: "assigned_agent_id",
+          oldValue: null,
+          newValue: assignedAgentId,
+        },
+        client,
+      );
+    }
+
+    if (priorityEscalated) {
+      await ticketRepository.insertTicketHistory(
+        {
+          ticketId: inserted.id,
+          changedBy: user.id,
+          action: "PRIORITY_CHANGED",
+          fieldName: "priority",
+          oldValue: basePriority,
+          newValue: finalPriority,
+        },
+        client,
+      );
+    }
 
     const detail = await ticketRepository.findTicketById(inserted.id, client);
     return serializeTicket(detail ?? inserted, user);
@@ -1079,6 +1225,81 @@ async function getTicketHistory(id, user) {
   }));
 }
 
+/**
+ * Submit a 1-5 customer satisfaction rating on a RESOLVED or CLOSED ticket.
+ * Only the ticket's customer may rate, and only once per ticket.
+ */
+async function submitTicketRating(id, user, { rating, comment } = {}) {
+  if (user.role !== "CUSTOMER") {
+    throw new ApiError(403, "Forbidden. Only customers can rate resolved tickets.");
+  }
+
+  if (typeof rating !== "number" || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+    throw new ApiError(422, "rating must be an integer between 1 and 5.");
+  }
+
+  const cleanComment =
+    typeof comment === "string" && comment.trim() ? comment.trim().slice(0, 500) : null;
+
+  return ticketRepository.withTransaction(async (client) => {
+    const row = await ticketRepository.lockTicketById(id, client);
+    if (!row) {
+      throw new ApiError(404, "Ticket not found.");
+    }
+
+    if (String(row.customer_id) !== String(user.id)) {
+      throw new ApiError(403, "Forbidden. You can only rate your own tickets.");
+    }
+
+    if (row.status !== "RESOLVED" && row.status !== "CLOSED") {
+      throw new ApiError(409, "Tickets can only be rated once resolved or closed.");
+    }
+
+    const { rows: existing } = await client.query(
+      "SELECT id FROM ticket_ratings WHERE ticket_id = $1",
+      [row.id],
+    );
+    if (existing.length > 0) {
+      throw new ApiError(409, "You have already rated this ticket.");
+    }
+
+    let inserted;
+    try {
+      const res = await client.query(
+        `INSERT INTO ticket_ratings (ticket_id, customer_id, assigned_agent_id, rating, comment)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING ticket_id::text, rating, comment, created_at`,
+        [row.id, user.id, row.assigned_agent_id || null, rating, cleanComment],
+      );
+      inserted = res.rows[0];
+    } catch (err) {
+      if (err.code === "23505") {
+        throw new ApiError(409, "You have already rated this ticket.");
+      }
+      throw err;
+    }
+
+    await ticketRepository.insertTicketHistory(
+      {
+        ticketId: row.id,
+        changedBy: user.id,
+        action: "CSAT_RATED",
+        fieldName: "rating",
+        oldValue: null,
+        newValue: rating,
+      },
+      client,
+    );
+
+    return {
+      ticket_id: inserted.ticket_id,
+      rating: Number(inserted.rating),
+      comment: inserted.comment || null,
+      created_at: inserted.created_at,
+    };
+  });
+}
+
 export default {
   serializeTicket,
   validateTicketCategory,
@@ -1097,4 +1318,5 @@ export default {
   searchCustomers,
   getAgentsWithOpenCounts,
   getTicketHistory,
+  submitTicketRating,
 };

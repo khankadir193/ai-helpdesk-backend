@@ -117,6 +117,15 @@ const loginSchema = {
 // Routes
 // ---------------------------------------------------------------------------
 
+const login2faSchema = {
+  code: {
+    type: "string",
+    required: true,
+    minLength: 4,
+    maxLength: 32,
+  },
+};
+
 /** POST /api/v1/auth/register */
 router.post(
   "/register",
@@ -131,6 +140,14 @@ router.post(
   authRateLimit,
   validate(loginSchema),
   authController.login,
+);
+
+/** POST /api/v1/auth/login/2fa */
+router.post(
+  "/login/2fa",
+  authRateLimit,
+  validate(login2faSchema),
+  authController.login2fa,
 );
 
 /**

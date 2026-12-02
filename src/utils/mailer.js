@@ -18,12 +18,12 @@
 const SUBJECT = "You're invited to join the Help Desk workspace";
 
 function getTransport() {
-  return String(process.env.MAIL_TRANSPORT || "console").toLowerCase().trim();
+  return String(process.env.MAIL_TRANSPORT || "").toLowerCase().trim();
 }
 
 function buildInvitationLink(token) {
   const base = String(
-    process.env.FRONTEND_URL || process.env.APP_URL || "http://localhost:5173",
+    process.env.APP_URL || process.env.FRONTEND_URL || "http://localhost:5173",
   ).replace(/\/+$/, "");
   return `${base}/accept-invitation?token=${encodeURIComponent(token)}`;
 }
@@ -66,62 +66,57 @@ function logInvitationToConsole({ to, link, expiresAt, note }) {
 export async function sendInvitationEmail({ to, role, team, token, expiresAt }) {
   const link = buildInvitationLink(token);
   const bodyText = buildBodyText({ to, role, team, link, expiresAt });
+  const transportMode = getTransport();
 
-  if (getTransport() === "smtp") {
-    const host = process.env.SMTP_HOST;
-    const from = process.env.MAIL_FROM;
-
-    if (!host || !from) {
-      const error =
-        "MAIL_TRANSPORT=smtp but SMTP_HOST and MAIL_FROM are not configured.";
-      console.error(`[mailer] ${error} Falling back to the console transport.`);
-      logInvitationToConsole({ to, link, expiresAt, note: "SMTP not configured" });
-      return { sent: false, mode: "console", error };
-    }
-
-    try {
-      // Nodemailer is optional — imported only when SMTP delivery is requested.
-      const { default: nodemailer } = await import("nodemailer");
-      const transport = nodemailer.createTransport({
-        host,
-        port: parseInt(process.env.SMTP_PORT, 10) || 587,
-        secure: String(process.env.SMTP_SECURE || "").toLowerCase() === "true",
-        auth: process.env.SMTP_USER
-          ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
-          : undefined,
-      });
-
-      await transport.sendMail({
-        from,
-        to,
-        subject: SUBJECT,
-        text: bodyText,
-        html: bodyText
-          .split("\n")
-          .map((line) =>
-            line === link
-              ? `<p><a href="${link}">Accept your invitation</a></p>`
-              : `<p style="margin:0">${line.replace(/</g, "&lt;") || "&nbsp;"}</p>`,
-          )
-          .join(""),
-      });
-
-      return { sent: true, mode: "smtp", error: null };
-    } catch (err) {
-      // Log the REAL send error server-side (message only — no credentials).
-      console.error("[mailer] SMTP delivery failed:", err.message);
-      // Safety net: the invite is never lost — the link is still logged.
-      logInvitationToConsole({ to, link, expiresAt, note: "SMTP failed" });
-      return {
-        sent: false,
-        mode: "smtp",
-        error: `Email delivery failed: ${err.message}`,
-      };
-    }
+  if (transportMode === "console") {
+    logInvitationToConsole({ to, link, expiresAt, note: "dev console transport" });
+    return { sent: true, mode: "console", error: null };
   }
 
-  // Default development transport: log the invitation link so it can be
-  // opened locally while no real email provider is configured.
-  logInvitationToConsole({ to, link, expiresAt, note: "dev console transport" });
-  return { sent: true, mode: "console", error: null };
+  const host = process.env.SMTP_HOST;
+  const from = process.env.SMTP_FROM || process.env.MAIL_FROM;
+
+  if (!host || !from) {
+    const error =
+      "SMTP delivery is not configured (set SMTP_HOST and SMTP_FROM/MAIL_FROM, or set MAIL_TRANSPORT=console for local dev).";
+    console.error(`[mailer] ${error}`);
+    return { sent: false, mode: "smtp", error };
+  }
+
+  try {
+    const { default: nodemailer } = await import("nodemailer");
+    const transport = nodemailer.createTransport({
+      host,
+      port: parseInt(process.env.SMTP_PORT, 10) || 587,
+      secure: String(process.env.SMTP_SECURE || "").toLowerCase() === "true",
+      auth: process.env.SMTP_USER
+        ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+        : undefined,
+    });
+
+    await transport.sendMail({
+      from,
+      to,
+      subject: SUBJECT,
+      text: bodyText,
+      html: bodyText
+        .split("\n")
+        .map((line) =>
+          line === link
+            ? `<p><a href="${link}">Accept your invitation</a></p>`
+            : `<p style="margin:0">${line.replace(/</g, "&lt;") || "&nbsp;"}</p>`,
+        )
+        .join(""),
+    });
+
+    return { sent: true, mode: "smtp", error: null };
+  } catch (err) {
+    // Log the REAL send error server-side (message only — no credentials or token).
+    console.error("[mailer] SMTP delivery failed:", err.message);
+    return {
+      sent: false,
+      mode: "smtp",
+      error: `Email delivery failed: ${err.message}`,
+    };
+  }
 }

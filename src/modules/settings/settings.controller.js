@@ -67,6 +67,30 @@ const get2fa = asyncHandler(async (req, res) => {
   });
 });
 
+const setup2fa = asyncHandler(async (req, res) => {
+  const result = await settingsService.setup2fa(req.user.id);
+  res.status(200).json({
+    status: "success",
+    data: result,
+  });
+});
+
+const verify2fa = asyncHandler(async (req, res) => {
+  const result = await settingsService.verify2faSetup(req.user.id, req.body);
+  res.status(200).json({
+    status: "success",
+    data: result,
+  });
+});
+
+const disable2fa = asyncHandler(async (req, res) => {
+  const result = await settingsService.disable2fa(req.user.id, req.body);
+  res.status(200).json({
+    status: "success",
+    data: result,
+  });
+});
+
 const patch2fa = asyncHandler(async (req, res) => {
   const result = await settingsService.update2faStatus(req.user.id, req.body);
   res.status(200).json({
@@ -170,6 +194,9 @@ export default {
   uploadAvatar,
   changePassword,
   get2fa,
+  setup2fa,
+  verify2fa,
+  disable2fa,
   patch2fa,
   getSessions,
   revokeOtherSessions,

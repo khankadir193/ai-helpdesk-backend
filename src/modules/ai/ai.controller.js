@@ -1,18 +1,31 @@
 import aiService from "./ai.service.js";
 import aiProvider from "./ai.provider.js";
+import { loadRuntimeAiSettings } from "./aiSettingsHelper.js";
 import asyncHandler from "../../utils/asyncHandler.js";
 
 /**
  * GET /api/v1/tickets/ai/health
  *
- * Checks whether the AI provider is configured and ready to process requests.
- * Response: 200 { status: "success", data: { available: true } } or 503 if unavailable.
+ * Checks whether the AI provider is configured and enabled in workspace settings.
  */
 const checkAiHealth = asyncHandler(async (_req, res) => {
-  const isConfigured = aiProvider.isConfigured();
-  res.status(isConfigured ? 200 : 503).json({
-    status: isConfigured ? "success" : "error",
-    data: { available: isConfigured },
+  const [providerConfigured, aiSettings] = await Promise.all([
+    Promise.resolve(aiProvider.isConfigured()),
+    loadRuntimeAiSettings(),
+  ]);
+  const aiEnabled = aiSettings.ai_enabled !== false;
+  const available = providerConfigured && aiEnabled;
+  const statusCode = !aiEnabled || available ? 200 : 503;
+
+  res.status(statusCode).json({
+    status: available ? "success" : "error",
+    data: {
+      available,
+      ai_enabled: aiEnabled,
+      provider_configured: providerConfigured,
+      draft_mode: aiSettings.draft_mode,
+      default_tone: aiSettings.default_tone,
+    },
   });
 });
 

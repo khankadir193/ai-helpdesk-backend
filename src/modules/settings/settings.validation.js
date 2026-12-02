@@ -165,3 +165,27 @@ export const patch2faSchema = {
     required: true,
   },
 };
+
+export const verify2faSchema = {
+  code: {
+    type: "string",
+    required: true,
+    minLength: 6,
+    maxLength: 16,
+  },
+};
+
+export const disable2faSchema = {
+  password: {
+    type: "string",
+    required: true,
+    minLength: 1,
+    maxLength: 72,
+  },
+  code: {
+    type: "string",
+    required: true,
+    minLength: 4,
+    maxLength: 32,
+  },
+};

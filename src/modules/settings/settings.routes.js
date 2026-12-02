@@ -11,6 +11,8 @@ import {
   patchTeamSchema,
   patchAiSchema,
   patch2faSchema,
+  verify2faSchema,
+  disable2faSchema,
 } from "./settings.validation.js";
 
 const router = express.Router();
@@ -96,6 +98,23 @@ router.post(
   settingsController.changePassword
 );
 router.get("/profile/2fa", settingsController.get2fa);
+router.post(
+  "/profile/2fa/setup",
+  sensitiveActionRateLimit,
+  settingsController.setup2fa
+);
+router.post(
+  "/profile/2fa/verify",
+  sensitiveActionRateLimit,
+  validate(verify2faSchema),
+  settingsController.verify2fa
+);
+router.post(
+  "/profile/2fa/disable",
+  sensitiveActionRateLimit,
+  validate(disable2faSchema),
+  settingsController.disable2fa
+);
 router.post(
   "/profile/2fa",
   sensitiveActionRateLimit,

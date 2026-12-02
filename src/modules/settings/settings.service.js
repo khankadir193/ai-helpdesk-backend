@@ -2,6 +2,14 @@ import bcrypt from "bcrypt";
 import database from "../../config/database.js";
 import ApiError from "../../utils/ApiError.js";
 import aiProvider from "../ai/ai.provider.js";
+import { assertAiEnabled, loadRuntimeAiSettings } from "../ai/aiSettingsHelper.js";
+import {
+  buildOtpAuthUri,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  verifyAndConsumeRecoveryCode,
+  verifyTotpCode,
+} from "../../utils/totp.js";
 import {
   SUPPORTED_TIMEZONES,
   SUPPORTED_LANGUAGES,
@@ -143,8 +151,8 @@ async function getUserProfile(userId) {
             COALESCE(up.job_title, 'Customer Support Specialist') AS job_title,
             up.avatar_url,
             COALESCE(up.password_changed_at, u.created_at) AS password_changed_at,
-            COALESCE(up.two_factor_enabled, true) AS two_factor_enabled,
-            COALESCE(up.two_factor_secret, 'authenticator-app') AS two_factor_secret
+            (COALESCE(up.two_factor_enabled, false) AND up.two_factor_secret IS NOT NULL AND up.two_factor_secret != 'authenticator-app') AS two_factor_enabled,
+            COALESCE(up.two_factor_recovery_codes, '[]'::jsonb) AS two_factor_recovery_codes
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
      WHERE u.id = $1`,
@@ -156,6 +164,9 @@ async function getUserProfile(userId) {
   }
 
   const user = rows[0];
+  const codes = Array.isArray(user.two_factor_recovery_codes)
+    ? user.two_factor_recovery_codes
+    : [];
   return {
     id: String(user.id),
     name: user.name,
@@ -165,7 +176,8 @@ async function getUserProfile(userId) {
     avatar_url: user.avatar_url || null,
     email_verified: true,
     password_last_changed: user.password_changed_at,
-    two_factor_enabled: user.two_factor_enabled,
+    two_factor_enabled: Boolean(user.two_factor_enabled),
+    two_factor_recovery_codes_remaining: codes.length,
     workspace_name: "Acme Support",
   };
 }
@@ -282,57 +294,206 @@ async function changePassword(userId, { currentPassword, newPassword, confirmPas
 
 async function get2faStatus(userId) {
   const { rows } = await database.query(
-    "SELECT two_factor_enabled FROM user_profiles WHERE user_id = $1",
+    `SELECT two_factor_enabled, two_factor_secret, two_factor_recovery_codes
+     FROM user_profiles
+     WHERE user_id = $1`,
     [userId]
   );
 
-  const enabled = rows.length > 0 ? rows[0].two_factor_enabled : true;
+  const row = rows[0];
+  const enabled = Boolean(
+    row &&
+      row.two_factor_enabled &&
+      row.two_factor_secret &&
+      row.two_factor_secret !== "authenticator-app"
+  );
+  const recoveryRemaining = Array.isArray(row?.two_factor_recovery_codes)
+    ? row.two_factor_recovery_codes.length
+    : 0;
   return {
     enabled,
     method: "Authenticator app",
+    recovery_codes_remaining: enabled ? recoveryRemaining : 0,
   };
 }
 
-async function update2faStatus(userId, { enabled }) {
-  const isEnabled = Boolean(enabled);
+async function setup2fa(userId) {
+  const { rows: userRows } = await database.query(
+    "SELECT email FROM users WHERE id = $1",
+    [userId]
+  );
+  if (userRows.length === 0) {
+    throw new ApiError(404, "User not found");
+  }
 
+  const secret = generateTotpSecret();
   await database.query(
-    `INSERT INTO user_profiles (user_id, two_factor_enabled, updated_at)
+    `INSERT INTO user_profiles (user_id, two_factor_pending_secret, updated_at)
      VALUES ($1, $2, now())
      ON CONFLICT (user_id)
-     DO UPDATE SET two_factor_enabled = EXCLUDED.two_factor_enabled, updated_at = now()`,
-    [userId, isEnabled]
+     DO UPDATE SET two_factor_pending_secret = EXCLUDED.two_factor_pending_secret, updated_at = now()`,
+    [userId, secret]
   );
 
   return {
-    enabled: isEnabled,
+    secret,
+    otpauth_url: buildOtpAuthUri({ secret, email: userRows[0].email }),
     method: "Authenticator app",
   };
 }
 
-async function getUserSessions(userId, currentSessionId, req) {
-  // Parse user agent
-  const userAgent = req.headers["user-agent"] || "";
-  let browser = "Chrome on macOS";
-  if (/Windows/i.test(userAgent)) {
-    browser = "Chrome on Windows";
-  } else if (/Mac/i.test(userAgent)) {
-    browser = "Chrome on macOS";
-  } else if (/Linux/i.test(userAgent)) {
-    browser = "Firefox on Linux";
+async function verify2faSetup(userId, { code }) {
+  const { rows } = await database.query(
+    "SELECT two_factor_pending_secret FROM user_profiles WHERE user_id = $1",
+    [userId]
+  );
+
+  const pendingSecret = rows[0]?.two_factor_pending_secret;
+  if (!pendingSecret) {
+    throw new ApiError(400, "No pending 2FA setup found. Start setup first.");
   }
+
+  if (!verifyTotpCode(pendingSecret, code)) {
+    throw new ApiError(400, "Invalid 6-digit verification code.");
+  }
+
+  const { plaintext, hashes } = generateRecoveryCodes(8);
+
+  await database.query(
+    `UPDATE user_profiles
+     SET two_factor_enabled = true,
+         two_factor_secret = $1,
+         two_factor_pending_secret = NULL,
+         two_factor_recovery_codes = $2::jsonb,
+         two_factor_verified_at = now(),
+         updated_at = now()
+     WHERE user_id = $3`,
+    [pendingSecret, JSON.stringify(hashes), userId]
+  );
+
+  return {
+    enabled: true,
+    method: "Authenticator app",
+    recovery_codes: plaintext,
+    recovery_codes_remaining: hashes.length,
+  };
+}
+
+async function disable2fa(userId, { password, code }) {
+  const { rows } = await database.query(
+    `SELECT u.password_hash,
+            up.two_factor_enabled,
+            up.two_factor_secret,
+            up.two_factor_recovery_codes
+     FROM users u
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE u.id = $1`,
+    [userId]
+  );
+
+  if (rows.length === 0) {
+    throw new ApiError(404, "User not found");
+  }
+
+  const row = rows[0];
+  if (!row.two_factor_enabled || !row.two_factor_secret) {
+    throw new ApiError(400, "Two-factor authentication is not enabled on this account.");
+  }
+
+  const passwordValid = await bcrypt.compare(password, row.password_hash);
+  if (!passwordValid) {
+    throw new ApiError(400, "Password is incorrect.");
+  }
+
+  const totpValid = verifyTotpCode(row.two_factor_secret, code);
+  const recoveryCheck = totpValid
+    ? { valid: true }
+    : verifyAndConsumeRecoveryCode(code, row.two_factor_recovery_codes);
+
+  if (!recoveryCheck.valid) {
+    throw new ApiError(400, "Invalid verification or recovery code.");
+  }
+
+  await database.query(
+    `UPDATE user_profiles
+     SET two_factor_enabled = false,
+         two_factor_secret = NULL,
+         two_factor_pending_secret = NULL,
+         two_factor_recovery_codes = '[]'::jsonb,
+         two_factor_verified_at = NULL,
+         updated_at = now()
+     WHERE user_id = $1`,
+    [userId]
+  );
+
+  return {
+    enabled: false,
+    method: "Authenticator app",
+    recovery_codes_remaining: 0,
+  };
+}
+
+async function update2faStatus(_userId, { enabled }) {
+  if (enabled) {
+    throw new ApiError(
+      400,
+      "Complete authenticator setup and verification via /settings/profile/2fa/setup and /verify."
+    );
+  }
+  throw new ApiError(
+    400,
+    "Disabling two-factor authentication requires your current password and verification code via /settings/profile/2fa/disable."
+  );
+}
+
+function parseUserAgentSummary(rawUserAgent) {
+  const ua = String(rawUserAgent || "").trim();
+  if (!ua) return "Unknown browser/device";
+
+  let browser = "Browser";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/Firefox\/|FxiOS\//i.test(ua)) browser = "Firefox";
+  else if (/Chrome\/|CriOS\//i.test(ua) && !/Edg\//i.test(ua)) browser = "Chrome";
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
+  else if (/curl|node|postman|insomnia|http/i.test(ua)) browser = "API client";
+
+  let os = "Unknown device";
+  if (/Windows/i.test(ua)) os = "Windows";
+  else if (/iPhone|iPad|iOS/i.test(ua)) os = "iOS";
+  else if (/Android/i.test(ua)) os = "Android";
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = "macOS";
+  else if (/Linux/i.test(ua)) os = "Linux";
+
+  return os === "Unknown device" ? browser : `${browser} on ${os}`;
+}
+
+function normalizeClientIp(rawIp) {
+  const clean = String(rawIp || "").replace(/^::ffff:/, "").trim();
+  return clean || null;
+}
+
+async function getUserSessions(userId, currentSessionId, req) {
+  const userAgent = req.headers["user-agent"] || "";
+  const currentIp = normalizeClientIp(req.ip || req.socket?.remoteAddress);
+  const currentBrowser = parseUserAgentSummary(userAgent);
 
   const currentSession = {
     id: currentSessionId || "current",
-    browser,
-    location: "San Francisco, US",
+    browser: currentBrowser,
+    ip_address: currentIp,
+    location: "Location unavailable",
     current: true,
     active_now: true,
   };
 
-  // Check how many sessions exist in DB for this user
+  // Query active stored sessions in DB for this user
   const { rows } = await database.query(
-    `SELECT sid, expire, (sess->>'userId') as user_id
+    `SELECT sid,
+            expire,
+            (sess->>'userId') AS user_id,
+            (sess->>'userAgent') AS user_agent,
+            (sess->>'ipAddress') AS ip_address,
+            (sess->>'lastActiveAt') AS last_active_at
      FROM session
      WHERE sess->>'userId' = $1 AND expire > now()`,
     [String(userId)]
@@ -342,10 +503,11 @@ async function getUserSessions(userId, currentSessionId, req) {
     .filter((r) => r.sid !== currentSessionId)
     .map((r) => ({
       id: r.sid,
-      browser: "Chrome on macOS",
-      location: "San Francisco, US",
+      browser: parseUserAgentSummary(r.user_agent),
+      ip_address: normalizeClientIp(r.ip_address),
+      location: "Location unavailable",
       current: false,
-      last_active: r.expire,
+      last_active: r.last_active_at || r.expire,
     }));
 
   return {
@@ -809,7 +971,12 @@ const AI_TONE_INSTRUCTIONS = {
 };
 
 async function getAiPreview(tone) {
-  const rawTone = String(tone || "FRIENDLY_PROFESSIONAL").trim().toUpperCase();
+  const aiSettings = await loadRuntimeAiSettings();
+  assertAiEnabled(aiSettings);
+
+  const rawTone = String(tone || aiSettings.default_tone || "FRIENDLY_PROFESSIONAL")
+    .trim()
+    .toUpperCase();
   const normalizedTone = SUPPORTED_AI_TONES.includes(rawTone)
     ? rawTone
     : "FRIENDLY_PROFESSIONAL";
@@ -877,6 +1044,9 @@ export default {
   uploadAvatar,
   changePassword,
   get2faStatus,
+  setup2fa,
+  verify2faSetup,
+  disable2fa,
   update2faStatus,
   getUserSessions,
   revokeOtherSessions,
