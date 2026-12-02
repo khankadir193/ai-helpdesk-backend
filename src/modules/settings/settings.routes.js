@@ -36,6 +36,25 @@ const sensitiveActionRateLimit = rateLimit({
   },
 });
 
+// Rate limiting for AI preview generation
+const aiPreviewRateLimit = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: isProduction ? 30 : 1000,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const clientIp = req.ip || req.socket?.remoteAddress || "127.0.0.1";
+    const normalizedIp = ipKeyGenerator(clientIp);
+    return req.session?.userId
+      ? `${normalizedIp}_user_${req.session.userId}`
+      : normalizedIp;
+  },
+  message: {
+    status: "error",
+    message: "Too many AI preview requests. Please try again later.",
+  },
+});
+
 // All settings routes require authentication
 router.use(authenticate);
 
@@ -125,6 +144,7 @@ router.get(
 );
 router.get(
   "/ai/preview",
+  aiPreviewRateLimit,
   authorizePermission(["billing_security_settings", "ai_tools"]),
   settingsController.getAiPreview
 );

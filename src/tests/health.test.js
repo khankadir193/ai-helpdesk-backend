@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import app from "../app.js";
+import { closeTestResources } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -15,11 +16,7 @@ before(async () => {
 });
 
 after(async () => {
-  if (server) {
-    await new Promise((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-  }
+  await closeTestResources(server);
 });
 
 test("GET /api/v1/health returns an OK status", async () => {

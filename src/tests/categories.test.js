@@ -21,6 +21,7 @@ import { after, before, test } from "node:test";
 import app from "../app.js";
 import database from "../config/database.js";
 import ticketService from "../modules/tickets/ticket.service.js";
+import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -58,6 +59,7 @@ async function loginAndGetCookie(port, email, password) {
 }
 
 before(async () => {
+  await resetRbacMatrixDefaults();
   server = app.listen(0);
   await new Promise((resolve, reject) => {
     server.once("listening", resolve);
@@ -121,11 +123,7 @@ before(async () => {
 });
 
 after(async () => {
-  if (server) {
-    await new Promise((resolve, reject) => {
-      server.close((err) => (err ? reject(err) : resolve()));
-    });
-  }
+  await closeTestResources(server);
 });
 
 // ---------------------------------------------------------------------------
@@ -762,7 +760,7 @@ test("existing tickets retain deactivated category reference without breaking hi
   const ticket = await ticketService.createTicket({
     title: "Issue with hardware",
     description: "Laptop screen flickering",
-    customer_id: customerUser.id,
+    user: customerUser,
     category_id: categoryId,
   });
   assert.ok(ticket.id);
@@ -798,7 +796,7 @@ test("creating a new ticket with an inactive category is rejected", async () => 
       await ticketService.createTicket({
         title: "New issue",
         description: "Trying to use inactive category",
-        customer_id: customerUser.id,
+        user: customerUser,
         category_id: categoryId,
       });
     },
@@ -816,7 +814,7 @@ test("creating a ticket with non-existent category ID is rejected with 404", asy
       await ticketService.createTicket({
         title: "Nonexistent Cat Ticket",
         description: "Invalid category",
-        customer_id: customerUser.id,
+        user: customerUser,
         category_id: 99999999,
       });
     },

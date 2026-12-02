@@ -154,7 +154,7 @@ const patchAi = asyncHandler(async (req, res) => {
 });
 
 const getAiPreview = asyncHandler(async (req, res) => {
-  const preview = settingsService.getAiPreview(req.query.tone);
+  const preview = await settingsService.getAiPreview(req.query.tone);
   res.status(200).json({
     status: "success",
     data: { preview },

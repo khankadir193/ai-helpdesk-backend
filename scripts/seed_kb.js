@@ -1,8 +1,10 @@
+import { pathToFileURL } from "node:url";
 import bcrypt from "bcrypt";
 import database from "../src/config/database.js";
 
-async function seed() {
-  console.log("Seeding Knowledge Base data...");
+export async function seedKnowledgeBase({ quiet = false } = {}) {
+  const log = quiet ? () => {} : console.log;
+  log("Seeding Knowledge Base data...");
 
   // 1. Seed/ensure users (Maya Chen, Priya Nair, Liam Park, Jonas Weber)
   const defaultPasswordHash = await bcrypt.hash("khanAdmin@543", 10);
@@ -49,7 +51,7 @@ async function seed() {
       userMap[u.name] = ins.rows[0].id;
     }
   }
-  console.log("Users ready:", userMap);
+  log("Users ready:", userMap);
 
   // 2. Seed Categories
   const categoriesToSeed = [
@@ -119,7 +121,7 @@ async function seed() {
       categoryMap[c.name] = ins.rows[0].id;
     }
   }
-  console.log("Categories ready:", categoryMap);
+  log("Categories ready:", categoryMap);
 
   // 3. Clear existing KB articles to ensure clean, non-duplicated exact 60 articles seed
   await database.query("TRUNCATE TABLE kb_article_feedback, kb_article_versions, kb_articles RESTART IDENTITY CASCADE");
@@ -557,7 +559,7 @@ async function seed() {
       count(*) FILTER (WHERE status = 'ARCHIVED') as archived
     FROM kb_articles
   `);
-  console.log("Knowledge Base seeded counts:", countRes.rows[0]);
+  log("Knowledge Base seeded counts:", countRes.rows[0]);
 
   const catCounts = await database.query(`
     SELECT c.name, count(a.id) as total, count(a.id) FILTER (WHERE a.status = 'PUBLISHED') as published
@@ -566,14 +568,24 @@ async function seed() {
     GROUP BY c.id, c.name
     ORDER BY c.display_order ASC
   `);
-  console.log("Category article counts:", catCounts.rows);
+  log("Category article counts:", catCounts.rows);
 
-  console.log("Seeding completed successfully!");
-  process.exit(0);
+  log("Seeding completed successfully!");
 }
 
-seed().catch((err) => {
-  console.error("Seeding failed:", err);
-  process.exit(1);
-});
+const isMain =
+  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMain) {
+  seedKnowledgeBase()
+    .then(async () => {
+      await database.close();
+      process.exit(0);
+    })
+    .catch(async (err) => {
+      console.error("Seeding failed:", err);
+      await database.close().catch(() => {});
+      process.exit(1);
+    });
+}
 

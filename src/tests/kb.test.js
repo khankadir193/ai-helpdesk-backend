@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import app from "../app.js";
+import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
 let cookie;
 
 before(async () => {
+  await resetRbacMatrixDefaults();
   server = app.listen(0);
   await new Promise((resolve, reject) => {
     server.once("listening", resolve);
@@ -27,8 +29,8 @@ before(async () => {
   cookie = setCookie.split(";")[0];
 });
 
-after(() => {
-  if (server) server.close();
+after(async () => {
+  await closeTestResources(server);
 });
 
 test("GET /api/v1/kb/overview returns stats, categories, recently updated, and popular articles", async () => {

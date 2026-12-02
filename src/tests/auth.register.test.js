@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import app from "../app.js";
+import { closeTestResources } from "./helpers/testDb.js";
 
 const DUPLICATE_MESSAGE =
   "Email already exists. Please use a different email.";
@@ -31,11 +32,7 @@ before(async () => {
 });
 
 after(async () => {
-  if (server) {
-    await new Promise((resolve, reject) => {
-      server.close((err) => (err ? reject(err) : resolve()));
-    });
-  }
+  await closeTestResources(server);
 });
 
 // ---------------------------------------------------------------------------

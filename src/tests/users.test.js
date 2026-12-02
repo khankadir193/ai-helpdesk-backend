@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import app from "../app.js";
 import database from "../config/database.js";
+import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -81,6 +82,7 @@ async function request(path, options = {}) {
 }
 
 before(async () => {
+  await resetRbacMatrixDefaults();
   server = app.listen(0);
   await new Promise((resolve, reject) => {
     server.once("listening", resolve);
@@ -143,20 +145,18 @@ before(async () => {
 });
 
 after(async () => {
-  if (server) {
-    await new Promise((resolve, reject) => {
-      server.close((err) => (err ? reject(err) : resolve()));
-    });
+  try {
+    // Remove the rows created by this suite and the sessions backed by them.
+    const ids = globalThis.__usersTestCleanupIds ?? [];
+    const deleted = await database.query(
+      "DELETE FROM users WHERE id = ANY($1::bigint[])",
+      [ids],
+    );
+    globalThis.__usersTestCleanupIds = [];
+    assert.ok(deleted.rowCount >= 0);
+  } finally {
+    await closeTestResources(server);
   }
-
-  // Remove the rows created by this suite and the sessions backed by them.
-  const ids = globalThis.__usersTestCleanupIds ?? [];
-  const deleted = await database.query(
-    "DELETE FROM users WHERE id = ANY($1::bigint[])",
-    [ids],
-  );
-  globalThis.__usersTestCleanupIds = [];
-  assert.ok(deleted.rowCount >= 0);
 });
 
 // ---------------------------------------------------------------------------

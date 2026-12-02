@@ -6,13 +6,21 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error("PORT must be an integer between 1 and 65535");
 }
 
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) {
-  throw new Error("DATABASE_URL must be set");
-}
-
 const nodeEnv = process.env.NODE_ENV || "development";
 const isProduction = nodeEnv === "production";
+const isTest = nodeEnv === "test";
+
+const databaseUrl = isTest
+  ? process.env.TEST_DATABASE_URL
+  : process.env.DATABASE_URL;
+
+if (!databaseUrl) {
+  throw new Error(
+    isTest
+      ? "TEST_DATABASE_URL must be set when NODE_ENV=test (refusing to run tests against DATABASE_URL)"
+      : "DATABASE_URL must be set",
+  );
+}
 
 // Groq (AI features). Optional at boot: the AI endpoint degrades gracefully
 // with a 503 when the key is absent instead of blocking the whole app.
@@ -39,6 +47,7 @@ if (isProduction && sessionSecret.length < 32) {
 const env = Object.freeze({
   nodeEnv,
   isProduction,
+  isTest,
   port,
   databaseUrl,
   sessionSecret,

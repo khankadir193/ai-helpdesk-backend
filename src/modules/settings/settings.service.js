@@ -1,6 +1,7 @@
 import bcrypt from "bcrypt";
 import database from "../../config/database.js";
 import ApiError from "../../utils/ApiError.js";
+import aiProvider from "../ai/ai.provider.js";
 import {
   SUPPORTED_TIMEZONES,
   SUPPORTED_LANGUAGES,
@@ -797,15 +798,72 @@ async function updateAiSettings(patchData) {
   return getAiSettings();
 }
 
-function getAiPreview(tone) {
-  const normalizedTone = (tone || "FRIENDLY_PROFESSIONAL").toUpperCase();
-  const preview =
+const AI_PREVIEW_CACHE_TTL_MS = 2 * 60 * 1000;
+const aiPreviewCache = new Map();
+
+const AI_TONE_INSTRUCTIONS = {
+  FRIENDLY_PROFESSIONAL: "warm, friendly, and professional",
+  DIRECT_CONCISE: "direct, concise, and to the point",
+  EMPATHETIC_SUPPORTIVE: "empathetic, reassuring, and supportive",
+  FORMAL_TECHNICAL: "formal, precise, and technical",
+};
+
+async function getAiPreview(tone) {
+  const rawTone = String(tone || "FRIENDLY_PROFESSIONAL").trim().toUpperCase();
+  const normalizedTone = SUPPORTED_AI_TONES.includes(rawTone)
+    ? rawTone
+    : "FRIENDLY_PROFESSIONAL";
+  const fallbackCopy =
     AI_TONE_PREVIEWS[normalizedTone] || AI_TONE_PREVIEWS.FRIENDLY_PROFESSIONAL;
+
+  if (aiProvider.isConfigured()) {
+    const cached = aiPreviewCache.get(normalizedTone);
+    if (cached && Date.now() < cached.expiresAt) {
+      return {
+        tone: normalizedTone,
+        suggested_reply: cached.reply,
+        is_ai_generated: true,
+        requires_human_review: true,
+      };
+    }
+
+    try {
+      const toneStyle =
+        AI_TONE_INSTRUCTIONS[normalizedTone] || "friendly and professional";
+      const res = await aiProvider.generateText({
+        system:
+          `You are a help desk support agent writing a short sample reply in a ${toneStyle} tone. ` +
+          "Keep it to 1-2 concise plain-text sentences (under 50 words). Do not use placeholders or quotes.",
+        user:
+          "Customer message: Hi, where can I download my monthly billing invoice?\n" +
+          "Known workspace instruction: Invoices are available under Settings -> Billing.",
+        operation: "AI settings tone preview",
+        maxTokens: 400,
+        temperature: 0.3,
+      });
+      const text = (typeof res === "string" ? res : res?.content || "").trim();
+      if (text) {
+        aiPreviewCache.set(normalizedTone, {
+          reply: text,
+          expiresAt: Date.now() + AI_PREVIEW_CACHE_TTL_MS,
+        });
+        return {
+          tone: normalizedTone,
+          suggested_reply: text,
+          is_ai_generated: true,
+          requires_human_review: true,
+        };
+      }
+    } catch {
+      // Provider failed — fall back safely to labeled static sample below
+    }
+  }
 
   return {
     tone: normalizedTone,
-    suggested_reply: preview,
-    is_ai_generated: true,
+    suggested_reply: fallbackCopy,
+    is_ai_generated: false,
+    fallback: true,
     requires_human_review: true,
   };
 }

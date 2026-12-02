@@ -24,6 +24,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import app from "../app.js";
 import database from "../config/database.js";
+import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -78,6 +79,7 @@ async function loginAndGetCookie(port, email, password) {
 }
 
 before(async () => {
+  await resetRbacMatrixDefaults();
   server = app.listen(0);
   await new Promise((resolve, reject) => {
     server.once("listening", resolve);
@@ -180,11 +182,7 @@ before(async () => {
 });
 
 after(async () => {
-  if (server) {
-    await new Promise((resolve, reject) => {
-      server.close((err) => (err ? reject(err) : resolve()));
-    });
-  }
+  await closeTestResources(server);
 });
 
 // ---------------------------------------------------------------------------

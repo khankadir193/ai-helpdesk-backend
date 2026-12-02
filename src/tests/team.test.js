@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import app from "../app.js";
 import database from "../config/database.js";
+import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -56,6 +57,7 @@ async function request(path, options = {}) {
 }
 
 before(async () => {
+  await resetRbacMatrixDefaults();
   server = app.listen(0);
   const { port } = server.address();
   baseUrl = `http://127.0.0.1:${port}/api/v1`;
@@ -74,9 +76,8 @@ after(async () => {
       [email],
     );
   }
-  if (server) {
-    await new Promise((resolve) => server.close(resolve));
-  }
+  await resetRbacMatrixDefaults();
+  await closeTestResources(server);
 });
 
 // Members list & pagination
@@ -293,7 +294,6 @@ test("PATCH /team/roles enforces critical Admin protections (422)", async () => 
         {
           id: "billing_security_settings",
           admin_value: "Not allowed",
-          manager_value: "Not allowed",
           agent_value: "Not allowed",
         },
       ],

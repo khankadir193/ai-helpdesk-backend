@@ -952,34 +952,64 @@ export const kbService = {
   },
 
   /**
-   * Generate AI suggestion for article draft
+   * Generate AI suggestion for article draft.
+   * Data-minimized: sends only bounded title, summary, and stripped content snippet.
+   * Deterministic fallback is used ONLY when the AI provider is not configured/unavailable (503).
+   * Provider runtime failures (429/502/504) are surfaced via ApiError.
    */
-  generateAiSuggestion: async ({ title, summary, content }) => {
-    const contextText = `Title: ${title}\nSummary: ${summary}\nContent snippet: ${(content || "").replace(/<[^>]*>/g, " ").slice(0, 800)}`;
+  generateAiSuggestion: async ({ title = "", summary = "", content = "" } = {}) => {
+    const cleanTitle = String(title || "").trim().slice(0, 200);
+    const cleanSummary = String(summary || "").trim().slice(0, 500);
+    const cleanSnippet = String(content || "")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 800);
 
-    try {
-      if (aiProvider && typeof aiProvider.generateText === "function") {
-        const prompt = `You are an expert technical writer and customer support documentation specialist. Analyze the following knowledge base article draft and return ONE crisp, actionable suggestion (1-2 sentences) to improve its clarity, safety, or completeness for customers.\n\n${contextText}\n\nReturn ONLY the suggestion text, with no preamble or quotes.`;
-        const res = await aiProvider.generateText(prompt);
-        if (res && res.trim()) {
-          return { suggestion: res.trim() };
-        }
+    const buildFallback = () => {
+      if (/duplicate|charge|refund|bill/i.test(cleanTitle)) {
+        return "Clarify that pending authorizations are not duplicate payments and provide expected bank clearance timelines.";
       }
-    } catch {
-      // Fallback below
+      if (/2fa|password|auth|security|login/i.test(cleanTitle)) {
+        return "Remind readers to save new backup codes in a secure password manager after recovery.";
+      }
+      if (/api|key|token|webhook/i.test(cleanTitle)) {
+        return "Highlight the importance of IP whitelisting and storing API secrets in environment variables.";
+      }
+      return "Consider adding an alert callout summarizing the essential prerequisites and security considerations.";
+    };
+
+    if (!aiProvider.isConfigured()) {
+      return {
+        suggestion: buildFallback(),
+        is_ai_generated: false,
+        requires_human_review: true,
+      };
     }
 
-    // Contextual fallback recommendations
-    if (/duplicate|charge|refund|bill/i.test(title)) {
-      return { suggestion: "Clarify that pending authorizations are not duplicate payments and provide expected bank clearance timelines." };
+    const system =
+      "You are an expert technical writer and customer support documentation specialist. " +
+      "Analyze the knowledge base article draft and return ONE crisp, actionable suggestion (1-2 sentences) " +
+      "to improve clarity, safety, or completeness for customers. Return ONLY plain text with no preamble or quotes.";
+    const user = `Title: ${cleanTitle}\nSummary: ${cleanSummary}\nContent snippet: ${cleanSnippet}`;
+
+    const res = await aiProvider.generateText({
+      system,
+      user,
+      operation: "KB writing suggestion",
+      maxTokens: 160,
+      temperature: 0.2,
+    });
+    const text = (typeof res === "string" ? res : res?.content || "").trim();
+    if (!text) {
+      throw new ApiError(502, "AI returned an empty writing suggestion.");
     }
-    if (/2fa|password|auth|security|login/i.test(title)) {
-      return { suggestion: "Remind readers to save new backup codes in a secure password manager after recovery." };
-    }
-    if (/api|key|token|webhook/i.test(title)) {
-      return { suggestion: "Highlight the importance of IP whitelisting and storing API secrets in environment variables." };
-    }
-    return { suggestion: "Consider adding an alert callout summarizing the essential prerequisites and security considerations." };
+
+    return {
+      suggestion: text.slice(0, 600),
+      is_ai_generated: true,
+      requires_human_review: true,
+    };
   },
 
   /**

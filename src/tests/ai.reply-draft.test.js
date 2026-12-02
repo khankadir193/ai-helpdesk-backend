@@ -39,6 +39,7 @@ import aiProvider from "../modules/ai/ai.provider.js";
 import aiService from "../modules/ai/ai.service.js";
 import ticketRepository from "../modules/tickets/ticket.repository.js";
 import ApiError from "../utils/ApiError.js";
+import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -80,6 +81,7 @@ async function loginAndGetCookie(port, email, password) {
 }
 
 before(async () => {
+  await resetRbacMatrixDefaults();
   server = app.listen(0);
   await new Promise((resolve, reject) => {
     server.once("listening", resolve);
@@ -215,11 +217,7 @@ before(async () => {
 });
 
 after(async () => {
-  if (server) {
-    await new Promise((resolve, reject) => {
-      server.close((err) => (err ? reject(err) : resolve()));
-    });
-  }
+  await closeTestResources(server);
 });
 
 // ---------------------------------------------------------------------------

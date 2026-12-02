@@ -51,6 +51,17 @@ function mapProviderError(error, operationContext) {
 /** @type {InstanceType<typeof Groq>|undefined} */
 let client;
 
+function getGroqClient() {
+  if (!client || client.apiKey !== env.groqApiKey) {
+    client = new Groq({
+      apiKey: env.groqApiKey,
+      timeout: env.groqTimeoutMs,
+      maxRetries: 0,
+    });
+  }
+  return client;
+}
+
 /**
  * Groq-backed chat completion provider.
  *
@@ -60,8 +71,8 @@ let client;
  * surfaced immediately to the caller (docs/07 — do not retry immediately).
  *
  * Exported as a mutable object so integration tests can substitute
- * `generateCompletion` / `mapProviderError` directly (same technique the
- * existing suites use for `database.query`).
+ * `generateCompletion` / `generateText` / `mapProviderError` directly
+ * (same technique the existing suites use for `database.query`).
  */
 const aiProvider = {
   /**
@@ -86,16 +97,9 @@ const aiProvider = {
         "AI features are not configured on the server yet.",
       );
     }
-    // Recreate the client if the test harness swapped configuration.
-    if (!client || client.apiKey !== env.groqApiKey) {
-      client = new Groq({
-        apiKey: env.groqApiKey,
-        timeout: env.groqTimeoutMs,
-        maxRetries: 0,
-      });
-    }
+    const groqClient = getGroqClient();
     try {
-      const response = await client.chat.completions.create({
+      const response = await groqClient.chat.completions.create({
         model: env.groqModel,
         temperature: 0.1,
         max_tokens: 800,
@@ -103,6 +107,53 @@ const aiProvider = {
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },
+        ],
+      });
+      return {
+        content: response.choices?.[0]?.message?.content ?? "",
+        model: env.groqModel,
+      };
+    } catch (error) {
+      throw mapProviderError(error, operation);
+    }
+  },
+
+  /**
+   * Run a plain-text chat completion and return the generated content.
+   * Accepts either a single prompt string or `{ system, user, operation, maxTokens, temperature }`.
+   *
+   * @param {string | { system?: string, user: string, operation?: string, maxTokens?: number, temperature?: number }} promptOrOptions
+   * @returns {Promise<{ content: string, model: string }>}
+   */
+  async generateText(promptOrOptions) {
+    if (!this.isConfigured()) {
+      throw new ApiError(
+        503,
+        "AI features are not configured on the server yet.",
+      );
+    }
+
+    const opts =
+      typeof promptOrOptions === "string"
+        ? { user: promptOrOptions }
+        : promptOrOptions || {};
+    const {
+      system = "You are a helpful, concise customer support assistant.",
+      user = "",
+      operation = "AI text request",
+      maxTokens = 300,
+      temperature = 0.2,
+    } = opts;
+
+    const groqClient = getGroqClient();
+    try {
+      const response = await groqClient.chat.completions.create({
+        model: env.groqModel,
+        temperature,
+        max_tokens: maxTokens,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: String(user) },
         ],
       });
       return {
