@@ -73,7 +73,7 @@ const getInviteOptions = asyncHandler(async (req, res) => {
 const createInvitation = asyncHandler(async (req, res) => {
   const payload = validateInvitePayload(req.body);
   const invitation = await teamService.createInvitation(req.user, payload);
-  res.status(201).json({
+  res.status(invitation.resent ? 200 : 201).json({
     status: "success",
     data: { invitation },
   });

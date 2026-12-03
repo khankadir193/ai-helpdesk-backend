@@ -49,14 +49,16 @@ const sessionMiddleware = session({
   store: sessionStore,
   secret: env.sessionSecret,
   name: "helpdesk.sid",
+  proxy: env.isProduction,
   resave: false,
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
     secure: env.isProduction,
-    // Cross-site frontends need SameSite=None; Secure, otherwise the browser
-    // will not send the session cookie on XHR/fetch requests.
+    // Cross-site frontends need SameSite=None; Secure; Partitioned (CHIPS),
+    // otherwise modern browsers drop or block the cookie on XHR/fetch requests.
     sameSite: env.isProduction ? "none" : "lax",
+    partitioned: env.isProduction,
     maxAge: SESSION_MAX_AGE_MS,
     path: "/",
   },

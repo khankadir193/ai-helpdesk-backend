@@ -655,7 +655,7 @@ async function getInviteOptions(user) {
 /**
  * 8. Create Invitation
  */
-async function createInvitation(user, { email, role, team }) {
+async function createInvitation(user, { email, role, team, resendIfPending = false }) {
   if (!(await canInviteMembers(user))) {
     throw new ApiError(403, "You do not have permission to invite workspace members.");
   }
@@ -666,23 +666,92 @@ async function createInvitation(user, { email, role, team }) {
     throw new ApiError(403, "Only Admins can invite workspace Admins.");
   }
 
-  // Pre-check 1: Is user already a member?
-  const { rows: existingUser } = await database.query(
-    "SELECT 1 FROM users WHERE LOWER(email) = LOWER($1)",
+  // Pre-check 1: Is user already registered in the workspace?
+  const { rows: existingUsers } = await database.query(
+    "SELECT id::text, role, is_active FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1",
     [email],
   );
-  if (existingUser.length > 0) {
-    throw new ApiError(409, "A member with this email address already belongs to the workspace.");
+  if (existingUsers.length > 0) {
+    const existing = existingUsers[0];
+    const message = !existing.is_active
+      ? "An account with this email already exists (currently deactivated)."
+      : existing.role === "CUSTOMER"
+        ? "An account with this email is already registered as a customer."
+        : "A team member with this email address already belongs to the workspace.";
+    throw new ApiError(409, message, {
+      details: {
+        code: "ALREADY_MEMBER",
+        email,
+        role: existing.role,
+        is_active: existing.is_active,
+      },
+    });
   }
+
+  // Mark any expired PENDING rows for this email as EXPIRED before checking active invites.
+  await database.query(
+    `UPDATE team_invitations
+     SET status = 'EXPIRED', updated_at = now()
+     WHERE LOWER(email) = LOWER($1) AND status = 'PENDING' AND expires_at <= now()`,
+    [email],
+  );
 
   // Pre-check 2: Is there already an active pending invitation?
   const { rows: existingInvite } = await database.query(
-    `SELECT 1 FROM team_invitations
-     WHERE LOWER(email) = LOWER($1) AND status = 'PENDING' AND expires_at > now()`,
+    `SELECT id::text, email, role, team, status, expires_at
+     FROM team_invitations
+     WHERE LOWER(email) = LOWER($1) AND status = 'PENDING' AND expires_at > now()
+     ORDER BY created_at DESC
+     LIMIT 1`,
     [email],
   );
   if (existingInvite.length > 0) {
-    throw new ApiError(409, "An active invitation has already been sent to this work email address.");
+    const active = existingInvite[0];
+    if (!resendIfPending) {
+      throw new ApiError(
+        409,
+        `An active pending invitation has already been sent to ${active.email} (${active.role === "ADMIN" ? "Admin" : "Support Agent"} · ${active.team}). You can resend or revoke it.`,
+        {
+          details: {
+            code: "INVITATION_PENDING",
+            invitation: active,
+          },
+        },
+      );
+    }
+
+    const { rawToken, tokenHash, storedToken } = generateInvitationTokens();
+    const { rows: updated } = await database.query(
+      `UPDATE team_invitations
+       SET role = $1,
+           team = $2,
+           invited_by = $3,
+           token = $4,
+           token_hash = $5,
+           expires_at = now() + interval '7 days',
+           updated_at = now()
+       WHERE id = $6 AND status = 'PENDING'
+       RETURNING id::text, email, role, team, status, expires_at, created_at`,
+      [role, team, user.id, storedToken, tokenHash, active.id],
+    );
+
+    await database.query(`
+      UPDATE team_settings
+      SET pending_invites_count = (
+        SELECT COUNT(*)::int FROM team_invitations WHERE status = 'PENDING' AND expires_at > now()
+      )
+    `);
+
+    const invitation = updated[0];
+    const email_delivery = await sendInvitationEmail({
+      to: invitation.email,
+      role: invitation.role,
+      team: invitation.team,
+      token: rawToken,
+      expiresAt: invitation.expires_at,
+    });
+
+    return { ...invitation, email_delivery, resent: true };
   }
 
   const { rawToken, tokenHash, storedToken } = generateInvitationTokens();

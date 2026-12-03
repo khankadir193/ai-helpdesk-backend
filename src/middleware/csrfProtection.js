@@ -10,6 +10,7 @@ function getCsrfCookieOptions() {
     httpOnly: false,
     secure: env.isProduction,
     sameSite: env.isProduction ? "none" : "lax",
+    partitioned: env.isProduction,
     path: "/",
     maxAge: 24 * 60 * 60 * 1000,
   };

@@ -174,11 +174,13 @@ const logout = asyncHandler(async (req, res) => {
     req.session.destroy((err) => (err ? reject(new ApiError(500, "Could not end your session. Please try again.")) : resolve()));
   });
 
-  // Clear the cookie on the client side. Mirror name, path, and secure from session config.
+  // Clear the cookie on the client side. Mirror name, path, secure, sameSite,
+  // and partitioned from session config so browsers remove it reliably.
   res.clearCookie("helpdesk.sid", {
     httpOnly: true,
     secure: env.isProduction,
     sameSite: env.isProduction ? "none" : "lax",
+    partitioned: env.isProduction,
     path: "/",
   });
 

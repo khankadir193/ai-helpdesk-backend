@@ -198,6 +198,7 @@ function runTestFiles() {
       env: {
         ...process.env,
         NODE_ENV: "test",
+        MAIL_TRANSPORT: "console",
       },
     },
   );

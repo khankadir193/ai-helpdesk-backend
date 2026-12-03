@@ -40,6 +40,9 @@ function errorHandler(error, req, res, _next) {
   if (Array.isArray(apiError.errors)) {
     body.errors = apiError.errors;
   }
+  if (apiError.details && typeof apiError.details === "object") {
+    body.details = apiError.details;
+  }
 
   res.status(apiError.statusCode).json(body);
 }

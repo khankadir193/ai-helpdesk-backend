@@ -25,20 +25,23 @@ export function validateEmail(email) {
 /**
  * Validate invitation creation payload.
  */
-export function validateInvitePayload(body) {
-  const email = validateEmail(body.email);
+export function validateInvitePayload(body = {}) {
+  const email = validateEmail(body?.email);
 
-  const role = body.role ? String(body.role).toUpperCase().trim() : "AGENT";
+  const role = body?.role ? String(body.role).toUpperCase().trim() : "AGENT";
   if (!VALID_ROLES.includes(role)) {
     throw new ApiError(400, "Invalid role selected. Must be Admin or Support Agent.");
   }
 
-  const team = body.team ? String(body.team).trim() : "General support";
+  const team = body?.team ? String(body.team).trim() : "General support";
   if (!team || team.length > 100) {
     throw new ApiError(400, "Team name is required and must be under 100 characters.");
   }
 
-  return { email, role, team };
+  const resendIfPending =
+    body?.resendIfPending === true || body?.resend_if_pending === true;
+
+  return { email, role, team, resendIfPending };
 }
 
 /**

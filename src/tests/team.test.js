@@ -12,6 +12,7 @@ let server;
 let baseUrl;
 let adminCookie;
 let agentCookie;
+let prevMailTransport;
 // Invitation emails created by this test run (cleaned up in after()).
 const createdInvitationEmails = [];
 
@@ -57,6 +58,8 @@ async function request(path, options = {}) {
 }
 
 before(async () => {
+  prevMailTransport = process.env.MAIL_TRANSPORT;
+  process.env.MAIL_TRANSPORT = "console";
   await resetRbacMatrixDefaults();
   server = app.listen(0);
   const { port } = server.address();
@@ -77,6 +80,11 @@ after(async () => {
     );
   }
   await resetRbacMatrixDefaults();
+  if (prevMailTransport === undefined) {
+    delete process.env.MAIL_TRANSPORT;
+  } else {
+    process.env.MAIL_TRANSPORT = prevMailTransport;
+  }
   await closeTestResources(server);
 });
 
@@ -360,13 +368,31 @@ test("POST /team/invitations validates email and rejects duplicates", async () =
   assert.equal(inviteRes.status, 201);
   assert.equal(inviteRes.data.data.invitation.email, testEmail);
 
-  // Duplicate active invitation
+  // Duplicate active invitation returns 409 with structured details
   const dupInviteRes = await request("/team/invitations", {
     method: "POST",
     cookie: adminCookie,
     body: { email: testEmail, role: "AGENT", team: "General support" },
   });
   assert.equal(dupInviteRes.status, 409);
+  assert.equal(dupInviteRes.data.details?.code, "INVITATION_PENDING");
+  assert.equal(dupInviteRes.data.details?.invitation?.email, testEmail);
+
+  // Explicit resendIfPending updates role/team, rotates token, and resends cleanly
+  const resendPendingRes = await request("/team/invitations", {
+    method: "POST",
+    cookie: adminCookie,
+    body: {
+      email: testEmail,
+      role: "ADMIN",
+      team: "Technical Support",
+      resendIfPending: true,
+    },
+  });
+  assert.equal(resendPendingRes.status, 200);
+  assert.equal(resendPendingRes.data.data.invitation.resent, true);
+  assert.equal(resendPendingRes.data.data.invitation.role, "ADMIN");
+  assert.equal(resendPendingRes.data.data.invitation.team, "Technical Support");
 });
 
 test("GET /team/members lists active members and pending invitations", async () => {
