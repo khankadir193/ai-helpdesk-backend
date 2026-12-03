@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import app from "../app.js";
-import { closeTestResources } from "./helpers/testDb.js";
+import { closeTestResources, csrfFetch } from "./helpers/testDb.js";
 
 const DUPLICATE_MESSAGE =
   "Email already exists. Please use a different email.";
@@ -41,7 +41,7 @@ after(async () => {
 
 /** POST /api/v1/auth/register with the given payload. */
 async function postRegister(payload) {
-  const res = await fetch(`${baseUrl}/api/v1/auth/register`, {
+  const res = await csrfFetch(`${baseUrl}/api/v1/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

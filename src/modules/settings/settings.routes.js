@@ -1,9 +1,9 @@
 import express from "express";
-import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import authenticate from "../../middleware/authenticate.js";
 import validate from "../../middleware/validate.js";
 import settingsController from "./settings.controller.js";
 import authorizePermission from "../../middleware/authorizePermission.js";
+import { createRateLimiter } from "../../utils/rateLimiter.js";
 import {
   patchWorkspaceSchema,
   patchProfileSchema,
@@ -17,44 +17,22 @@ import {
 
 const router = express.Router();
 
-const isProduction = process.env.NODE_ENV === "production";
-
 // Rate limiting for password change and 2FA operations
-const sensitiveActionRateLimit = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  limit: isProduction ? 10 : 1000,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  keyGenerator: (req) => {
-    const clientIp = req.ip || req.socket?.remoteAddress || "127.0.0.1";
-    const normalizedIp = ipKeyGenerator(clientIp);
-    return req.session?.userId
-      ? `${normalizedIp}_user_${req.session.userId}`
-      : normalizedIp;
-  },
-  message: {
-    status: "error",
-    message: "Too many attempts, please try again after 15 minutes.",
-  },
+const sensitiveActionRateLimit = createRateLimiter({
+  prefix: "settings_sensitive",
+  windowMs: 15 * 60 * 1000,
+  prodLimit: 10,
+  devLimit: 1000,
+  message: "Too many attempts, please try again after 15 minutes.",
 });
 
 // Rate limiting for AI preview generation
-const aiPreviewRateLimit = rateLimit({
+const aiPreviewRateLimit = createRateLimiter({
+  prefix: "settings_ai_preview",
   windowMs: 5 * 60 * 1000,
-  limit: isProduction ? 30 : 1000,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  keyGenerator: (req) => {
-    const clientIp = req.ip || req.socket?.remoteAddress || "127.0.0.1";
-    const normalizedIp = ipKeyGenerator(clientIp);
-    return req.session?.userId
-      ? `${normalizedIp}_user_${req.session.userId}`
-      : normalizedIp;
-  },
-  message: {
-    status: "error",
-    message: "Too many AI preview requests. Please try again later.",
-  },
+  prodLimit: 30,
+  devLimit: 1000,
+  message: "Too many AI preview requests. Please try again later.",
 });
 
 // All settings routes require authentication

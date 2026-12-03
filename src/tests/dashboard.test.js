@@ -28,7 +28,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import app from "../app.js";
 import database from "../config/database.js";
-import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
+import { closeTestResources, csrfFetch, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -67,7 +67,7 @@ const STATUS_KEYS = ["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"];
  * Login via POST /api/v1/auth/login and return the "name=value" cookie part.
  */
 async function loginAndGetCookie(port, email, password) {
-  const res = await fetch(`http://127.0.0.1:${port}/api/v1/auth/login`, {
+  const res = await csrfFetch(`http://127.0.0.1:${port}/api/v1/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, password }),
@@ -229,7 +229,7 @@ async function request(path, options = {}) {
     reqHeaders["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(`${baseUrl}${path}`, {
+  const res = await csrfFetch(`${baseUrl}${path}`, {
     method,
     headers: reqHeaders,
     body:

@@ -1,53 +1,21 @@
 import express from "express";
-import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import validate from "../../middleware/validate.js";
 import authenticate from "../../middleware/authenticate.js";
+import { createRateLimiter } from "../../utils/rateLimiter.js";
+import { getCsrfTokenHandler } from "../../middleware/csrfProtection.js";
 import authController from "./auth.controller.js";
 
 const router = express.Router();
 
 // ---------------------------------------------------------------------------
-// Rate limiting
+// Rate limiting (shared PostgreSQL store across restarts/instances)
 // ---------------------------------------------------------------------------
-
-/**
- * Apply a strict rate limit to login and registration to slow down brute-force
- * and credential-stuffing attacks.
- *
- * Allows 10 attempts per IP per 15 minutes for auth endpoints.
- * The window and limit are deliberately conservative; adjust for your traffic.
- */
-/**
- * Determine whether we are running in production.
- * dotenv has already loaded at this point (env.js imports dotenv/config),
- * so process.env.NODE_ENV reflects the value from .env (or the OS environment
- * if NODE_ENV was set before dotenv ran — dotenv does NOT overwrite pre-set vars).
- */
-const isProduction = process.env.NODE_ENV === "production";
-
-const authRateLimit = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  // In production: strict limit to slow brute-force attacks.
-  // In development/test: permissive limit so tests don't hit the ceiling.
-  limit: isProduction ? 10 : 1000,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  keyGenerator: (req) => {
-    // Robust IP/session-based key resolution:
-    // Ensures a non-empty string is always returned, avoiding Hash.update(undefined)
-    // inside setDraft8Headers -> getPartitionKey.
-    const clientIp = req.ip || req.socket?.remoteAddress || "127.0.0.1";
-    const normalizedIp = ipKeyGenerator(clientIp);
-    return req.session?.userId
-      ? `${normalizedIp}_user_${req.session.userId}`
-      : normalizedIp;
-  },
-  message: {
-    status: "error",
-    message:
-      "Too many requests from this IP, please try again after 15 minutes.",
-  },
-  skipSuccessfulRequests: false,
+const authRateLimit = createRateLimiter({
+  prefix: "auth",
+  windowMs: 15 * 60 * 1000,
+  prodLimit: 10,
+  devLimit: 1000,
+  message: "Too many requests from this IP, please try again after 15 minutes.",
 });
 
 // ---------------------------------------------------------------------------
@@ -126,6 +94,27 @@ const login2faSchema = {
   },
 };
 
+const forgotPasswordSchema = {
+  email: {
+    type: "string",
+    required: true,
+    maxLength: 254,
+    pattern: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
+    message: "email must be a valid email address",
+  },
+};
+
+const resetPasswordSchema = {
+  token: {
+    type: "string",
+    required: true,
+    minLength: 32,
+    maxLength: 256,
+    message: "reset token is invalid or missing",
+  },
+  password: registerSchema.password,
+};
+
 /** POST /api/v1/auth/register */
 router.post(
   "/register",
@@ -149,6 +138,28 @@ router.post(
   validate(login2faSchema),
   authController.login2fa,
 );
+
+/** POST /api/v1/auth/forgot-password */
+router.post(
+  "/forgot-password",
+  authRateLimit,
+  validate(forgotPasswordSchema),
+  authController.forgotPassword,
+);
+
+/** POST /api/v1/auth/reset-password */
+router.post(
+  "/reset-password",
+  authRateLimit,
+  validate(resetPasswordSchema),
+  authController.resetPassword,
+);
+
+/**
+ * GET /api/v1/auth/csrf-token
+ * Issues double-submit CSRF cookie + token for state-changing requests.
+ */
+router.get("/csrf-token", getCsrfTokenHandler);
 
 /**
  * GET /api/v1/auth/me

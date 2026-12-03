@@ -7,6 +7,7 @@ import bcrypt from "bcrypt";
 import database from "../../config/database.js";
 import ApiError from "../../utils/ApiError.js";
 import { sendInvitationEmail } from "../../utils/mailer.js";
+import { assertStrongPassword } from "../../utils/passwordPolicy.js";
 import {
   DEFAULT_PERMISSIONS_CONFIG,
   PERMISSION_IDS,
@@ -943,6 +944,7 @@ async function validateInvitationToken(rawToken) {
  * role taken strictly from the DB invitation row.
  */
 async function acceptInvitation({ token, name, password }) {
+  assertStrongPassword(password, { statusCode: 422 });
   const tokenHash = hashInvitationToken(token);
   const passwordHash = await bcrypt.hash(password, 12);
 
@@ -967,6 +969,7 @@ async function acceptInvitation({ token, name, password }) {
     if (inv.status === "ACCEPTED") {
       throw new ApiError(409, "This invitation has already been used.");
     }
+    assertStrongPassword(password, { email: inv.email, statusCode: 422 });
     if (inv.status === "REVOKED") {
       throw new ApiError(410, "This invitation has been revoked.");
     }

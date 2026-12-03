@@ -1,34 +1,34 @@
 /**
- * Mailer — delivers invitation emails.
+ * Mailer — delivers invitation and password-reset emails.
  *
  * Transports (MAIL_TRANSPORT):
- *   - "console" (default, safe for development): prints the full invitation
- *     email including the acceptance link to the server console. No real
- *     email is sent.
+ *   - "console" (dev/test only): prints the email including action link to console.
  *   - "smtp": sends real email through SMTP_HOST / SMTP_PORT / SMTP_USER /
- *     SMTP_PASS using nodemailer. Nodemailer is imported dynamically so it
- *     stays an OPTIONAL dependency — install it with: npm i nodemailer
+ *     SMTP_PASS using nodemailer.
  *
- * sendInvitationEmail never throws: it always resolves to
- *   { sent: boolean, mode: 'console' | 'smtp', error: string | null }
- * so callers can report the REAL delivery outcome to the client.
- * Delivery errors are logged server-side; secrets are never included.
+ * All send helpers resolve cleanly to { sent, mode, error } without throwing,
+ * allowing callers to surface truthful delivery status without leaking secrets.
  */
+import env from "../config/env.js";
 
-const SUBJECT = "You're invited to join the Help Desk workspace";
+const INVITATION_SUBJECT = "You're invited to join the Help Desk workspace";
+const RESET_SUBJECT = "Reset your Help Desk password";
 
-function getTransport() {
-  return String(process.env.MAIL_TRANSPORT || "").toLowerCase().trim();
+function getBaseUrl() {
+  return String(
+    env.appUrl || process.env.APP_URL || process.env.FRONTEND_URL || "http://localhost:5173",
+  ).replace(/\/+$/, "");
 }
 
 function buildInvitationLink(token) {
-  const base = String(
-    process.env.APP_URL || process.env.FRONTEND_URL || "http://localhost:5173",
-  ).replace(/\/+$/, "");
-  return `${base}/accept-invitation?token=${encodeURIComponent(token)}`;
+  return `${getBaseUrl()}/accept-invitation?token=${encodeURIComponent(token)}`;
 }
 
-function buildBodyText({ to, role, team, link, expiresAt }) {
+function buildResetLink(token) {
+  return `${getBaseUrl()}/reset-password?token=${encodeURIComponent(token)}`;
+}
+
+function buildInvitationBodyText({ to, role, team, link, expiresAt }) {
   return [
     "Hi,",
     "",
@@ -47,29 +47,58 @@ function buildBodyText({ to, role, team, link, expiresAt }) {
   ].join("\n");
 }
 
-function logInvitationToConsole({ to, link, expiresAt, note }) {
-  const banner = "============================================================";
-  console.log(
-    "\n" +
-      `================ INVITATION EMAIL (${note}) ================\n` +
-      `To:      ${to}\n` +
-      `Subject: ${SUBJECT}\n` +
-      `Link:    ${link}\n` +
-      `Expires: ${expiresAt || "n/a"}\n` +
-      banner,
-  );
+function buildResetBodyText({ to, link, expiresAt }) {
+  return [
+    "Hi,",
+    "",
+    "We received a request to reset the password for your Help Desk account.",
+    "",
+    `Account: ${to}`,
+    `Expires: ${expiresAt || "in 1 hour"}`,
+    "",
+    "Reset your password:",
+    link,
+    "",
+    "This link is valid for 1 hour and can only be used once. If you did not",
+    "request a password reset, you can safely ignore this email.",
+  ].join("\n");
 }
 
-/**
- * Send an invitation email. Resolves to { sent, mode, error }.
- */
-export async function sendInvitationEmail({ to, role, team, token, expiresAt }) {
-  const link = buildInvitationLink(token);
-  const bodyText = buildBodyText({ to, role, team, link, expiresAt });
-  const transportMode = getTransport();
+function renderHtmlFromText(bodyText, link, ctaLabel) {
+  return bodyText
+    .split("\n")
+    .map((line) =>
+      line === link
+        ? `<p><a href="${link}">${ctaLabel}</a></p>`
+        : `<p style="margin:0">${line.replace(/</g, "&lt;") || "&nbsp;"}</p>`,
+    )
+    .join("");
+}
+
+async function deliverEmail({
+  to,
+  subject,
+  bodyText,
+  link,
+  ctaLabel,
+  consoleTitle,
+  expiresAt,
+}) {
+  const transportMode = String(process.env.MAIL_TRANSPORT || env.mailTransport || "")
+    .toLowerCase()
+    .trim();
 
   if (transportMode === "console") {
-    logInvitationToConsole({ to, link, expiresAt, note: "dev console transport" });
+    const banner = "============================================================";
+    console.log(
+      "\n" +
+        `================ ${consoleTitle} ================\n` +
+        `To:      ${to}\n` +
+        `Subject: ${subject}\n` +
+        `Link:    ${link}\n` +
+        `Expires: ${expiresAt || "n/a"}\n` +
+        banner,
+    );
     return { sent: true, mode: "console", error: null };
   }
 
@@ -97,21 +126,13 @@ export async function sendInvitationEmail({ to, role, team, token, expiresAt }) 
     await transport.sendMail({
       from,
       to,
-      subject: SUBJECT,
+      subject,
       text: bodyText,
-      html: bodyText
-        .split("\n")
-        .map((line) =>
-          line === link
-            ? `<p><a href="${link}">Accept your invitation</a></p>`
-            : `<p style="margin:0">${line.replace(/</g, "&lt;") || "&nbsp;"}</p>`,
-        )
-        .join(""),
+      html: renderHtmlFromText(bodyText, link, ctaLabel),
     });
 
     return { sent: true, mode: "smtp", error: null };
   } catch (err) {
-    // Log the REAL send error server-side (message only — no credentials or token).
     console.error("[mailer] SMTP delivery failed:", err.message);
     return {
       sent: false,
@@ -119,4 +140,38 @@ export async function sendInvitationEmail({ to, role, team, token, expiresAt }) 
       error: `Email delivery failed: ${err.message}`,
     };
   }
+}
+
+/**
+ * Send an invitation email. Resolves to { sent, mode, error }.
+ */
+export async function sendInvitationEmail({ to, role, team, token, expiresAt }) {
+  const link = buildInvitationLink(token);
+  const bodyText = buildInvitationBodyText({ to, role, team, link, expiresAt });
+  return deliverEmail({
+    to,
+    subject: INVITATION_SUBJECT,
+    bodyText,
+    link,
+    ctaLabel: "Accept your invitation",
+    consoleTitle: "INVITATION EMAIL (dev console transport)",
+    expiresAt,
+  });
+}
+
+/**
+ * Send a password reset email. Resolves to { sent, mode, error }.
+ */
+export async function sendPasswordResetEmail({ to, token, expiresAt }) {
+  const link = buildResetLink(token);
+  const bodyText = buildResetBodyText({ to, link, expiresAt });
+  return deliverEmail({
+    to,
+    subject: RESET_SUBJECT,
+    bodyText,
+    link,
+    ctaLabel: "Reset your password",
+    consoleTitle: "PASSWORD RESET EMAIL (dev console transport)",
+    expiresAt,
+  });
 }

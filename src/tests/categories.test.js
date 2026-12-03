@@ -21,7 +21,7 @@ import { after, before, test } from "node:test";
 import app from "../app.js";
 import database from "../config/database.js";
 import ticketService from "../modules/tickets/ticket.service.js";
-import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
+import { closeTestResources, csrfFetch, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -43,7 +43,7 @@ let deactivatedCookie;
  * value. The user record must already exist in the DB with a known bcrypt hash.
  */
 async function loginAndGetCookie(port, email, password) {
-  const res = await fetch(`http://127.0.0.1:${port}/api/v1/auth/login`, {
+  const res = await csrfFetch(`http://127.0.0.1:${port}/api/v1/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, password }),
@@ -152,7 +152,7 @@ async function request(path, options = {}) {
     reqHeaders["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(`${baseUrl}${path}`, {
+  const res = await csrfFetch(`${baseUrl}${path}`, {
     method,
     headers: reqHeaders,
     body: body !== undefined ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,

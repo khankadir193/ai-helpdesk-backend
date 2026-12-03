@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import bcrypt from "bcrypt";
 import database from "../../config/database.js";
 import ApiError from "../../utils/ApiError.js";
@@ -6,6 +7,8 @@ import {
   getUserPermissionScopes,
 } from "../../utils/permissions.js";
 import { verifyAndConsumeRecoveryCode, verifyTotpCode } from "../../utils/totp.js";
+import { assertStrongPassword } from "../../utils/passwordPolicy.js";
+import { sendPasswordResetEmail } from "../../utils/mailer.js";
 
 /** bcrypt work factor — high enough for security, bounded to stay usable */
 const BCRYPT_ROUNDS = 12;
@@ -37,6 +40,7 @@ function normaliseEmail(raw) {
  */
 async function registerUser({ name, email, password }) {
   const normalisedEmail = normaliseEmail(email);
+  assertStrongPassword(password, { email: normalisedEmail, statusCode: 422 });
 
   // Pre-check: reject duplicate emails before paying the bcrypt cost.
   // Case-insensitive by design because emails are stored pre-normalised
@@ -253,4 +257,176 @@ async function getUserById(userId) {
   };
 }
 
-export default { registerUser, loginUser, verifyLogin2fa, getUserById };
+function hashResetToken(rawToken) {
+  return crypto
+    .createHash("sha256")
+    .update(String(rawToken || ""))
+    .digest("hex");
+}
+
+const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+/**
+ * Request a password reset link. Always resolves cleanly without exposing
+ * whether the target account exists (anti-enumeration).
+ */
+async function requestPasswordReset({ email }) {
+  const normalisedEmail = normaliseEmail(email);
+  const { rows } = await database.query(
+    `SELECT id, email, is_active
+     FROM users
+     WHERE lower(email) = $1
+     LIMIT 1`,
+    [normalisedEmail],
+  );
+
+  const user = rows[0];
+  if (!user || user.is_active === false) {
+    return {
+      message:
+        "If an account with that email exists, a password reset link has been sent.",
+    };
+  }
+
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  const tokenHash = hashResetToken(rawToken);
+  const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
+
+  const client = await database.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `UPDATE password_reset_tokens
+       SET used_at = NOW()
+       WHERE user_id = $1 AND used_at IS NULL`,
+      [user.id],
+    );
+    await client.query(
+      `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3)`,
+      [user.id, tokenHash, expiresAt.toISOString()],
+    );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const delivery = await sendPasswordResetEmail({
+    to: user.email,
+    token: rawToken,
+    expiresAt: expiresAt.toISOString(),
+  });
+  if (!delivery.sent && delivery.error) {
+    console.error("[auth] password reset email failed:", delivery.error);
+  }
+
+  return {
+    message:
+      "If an account with that email exists, a password reset link has been sent.",
+  };
+}
+
+/**
+ * Complete a password reset using a single-use, 1-hour SHA-256 hashed token,
+ * then invalidate all active sessions for that user.
+ */
+async function resetPassword({ token, password }) {
+  const cleanToken = String(token || "").trim();
+  if (!cleanToken) {
+    throw new ApiError(400, "Reset token is missing or invalid.");
+  }
+
+  assertStrongPassword(password, { statusCode: 422 });
+  const tokenHash = hashResetToken(cleanToken);
+
+  const client = await database.connect();
+  try {
+    await client.query("BEGIN");
+
+    const { rows } = await client.query(
+      `SELECT prt.id AS reset_id,
+              prt.user_id,
+              prt.expires_at,
+              prt.used_at,
+              u.email,
+              u.is_active
+       FROM password_reset_tokens prt
+       JOIN users u ON u.id = prt.user_id
+       WHERE prt.token_hash = $1
+       FOR UPDATE OF prt`,
+      [tokenHash],
+    );
+
+    if (rows.length === 0) {
+      throw new ApiError(400, "This password reset link is invalid or has expired.");
+    }
+
+    const row = rows[0];
+    if (row.used_at) {
+      throw new ApiError(400, "This password reset link has already been used.");
+    }
+    if (new Date(row.expires_at) <= new Date()) {
+      throw new ApiError(
+        400,
+        "This password reset link has expired. Please request a new one.",
+      );
+    }
+    if (row.is_active === false) {
+      throw new ApiError(400, "This account is deactivated.");
+    }
+
+    assertStrongPassword(password, { email: row.email, statusCode: 422 });
+
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+
+    await client.query(
+      "UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2",
+      [passwordHash, row.user_id],
+    );
+
+    await client.query(
+      `UPDATE password_reset_tokens
+       SET used_at = NOW()
+       WHERE user_id = $1 AND used_at IS NULL`,
+      [row.user_id],
+    );
+
+    await client.query(
+      `INSERT INTO user_profiles (user_id, password_changed_at, updated_at)
+       VALUES ($1, NOW(), NOW())
+       ON CONFLICT (user_id)
+       DO UPDATE SET password_changed_at = NOW(), updated_at = NOW()`,
+      [row.user_id],
+    );
+
+    // Invalidate every active session belonging to this user
+    await client.query(
+      "DELETE FROM session WHERE sess->>'userId' = $1",
+      [String(row.user_id)],
+    );
+
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  return {
+    message:
+      "Password has been reset successfully. Please sign in with your new password.",
+  };
+}
+
+export default {
+  registerUser,
+  loginUser,
+  verifyLogin2fa,
+  getUserById,
+  requestPasswordReset,
+  resetPassword,
+};

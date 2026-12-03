@@ -30,7 +30,7 @@ import { after, before, describe, test } from "node:test";
 import app from "../app.js";
 import database from "../config/database.js";
 import bcrypt from "bcrypt";
-import { closeTestResources } from "./helpers/testDb.js";
+import { closeTestResources, csrfFetch } from "./helpers/testDb.js";
 
 const DUPLICATE_MESSAGE = "Email already exists. Please use a different email.";
 
@@ -60,7 +60,7 @@ after(async () => {
 
 /** POST /api/v1/auth/register */
 async function postRegister(payload) {
-  const res = await fetch(`${baseUrl}/api/v1/auth/register`, {
+  const res = await csrfFetch(`${baseUrl}/api/v1/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -71,7 +71,7 @@ async function postRegister(payload) {
 
 /** POST /api/v1/auth/login — returns status, body, and the raw Set-Cookie header */
 async function postLogin(payload) {
-  const res = await fetch(`${baseUrl}/api/v1/auth/login`, {
+  const res = await csrfFetch(`${baseUrl}/api/v1/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -95,7 +95,7 @@ async function getMe(cookie) {
 async function postLogout(cookie) {
   const headers = { "Content-Type": "application/json" };
   if (cookie) headers["Cookie"] = cookie;
-  const res = await fetch(`${baseUrl}/api/v1/auth/logout`, {
+  const res = await csrfFetch(`${baseUrl}/api/v1/auth/logout`, {
     method: "POST",
     headers,
   });
@@ -471,7 +471,7 @@ describe("Role-based authorization (session)", () => {
     const { cookie } = await postLogin({ email, password: "SecurePass1!" });
 
     // Attempt to create a category (requires ADMIN role) with spoofed role header
-    const res = await fetch(`${baseUrl}/api/v1/categories`, {
+    const res = await csrfFetch(`${baseUrl}/api/v1/categories`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

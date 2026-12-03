@@ -1,11 +1,13 @@
-import crypto from "node:crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import sessionMiddleware from "./config/session.js";
+import database from "./config/database.js";
 import env from "./config/env.js";
 import ApiError from "./utils/ApiError.js";
 import errorHandler from "./middleware/errorHandler.js";
+import requestLogger from "./middleware/requestLogger.js";
+import { csrfMiddleware } from "./middleware/csrfProtection.js";
 import authRouter from "./modules/auth/auth.routes.js";
 import categoryRouter from "./modules/categories/category.routes.js";
 import ticketRouter from "./modules/tickets/ticket.routes.js";
@@ -34,75 +36,22 @@ app.set("trust proxy", 1);
 // ---------------------------------------------------------------------------
 app.disable("x-powered-by");
 app.use(helmet());
-app.use((req, res, next) => {
-  const incomingId = req.get("x-request-id");
-  req.id =
-    typeof incomingId === "string" && incomingId.trim() && incomingId.length <= 128
-      ? incomingId.trim()
-      : crypto.randomUUID();
-  res.setHeader("X-Request-Id", req.id);
-  next();
-});
+app.use(requestLogger);
 
 // ---------------------------------------------------------------------------
 // CORS
-// In development, allow the typical Vite/CRA dev-server origins.
-// In production, restrict to the known frontend origin(s) and enable
-// credentials so the session cookie is forwarded on cross-origin requests.
-//
-// FRONTEND_ORIGIN accepts a comma-separated list (e.g. production + preview
-// URLs). FRONTEND_URL is used as a fallback because it is already required
-// for invitation links. Never reflect arbitrary request origins here: doing
-// so with credentials:true would allow any site to make authenticated calls.
-//
-// IMPORTANT: When sameSite:"none" is used for cross-origin cookies, ensure
-// secure:true is also set in session.js and the request is over HTTPS.
+// Uses normalized env.corsOrigins (local dev origins in non-production plus any
+// configured FRONTEND_ORIGIN / FRONTEND_URL; strict allow-list in production).
+// Never reflect arbitrary request origins with credentials:true.
 // ---------------------------------------------------------------------------
-function parseAllowedOrigins(value) {
-  return String(value || "")
-    .split(",")
-    .map((origin) => origin.trim().replace(/\/+$/, ""))
-    .filter(Boolean);
-}
-
-const defaultOrigins = [
-  "http://localhost:5173",
-  "http://localhost:4173",
-  "http://127.0.0.1:5173",
-  "http://127.0.0.1:4173",
-];
-
-const configuredOrigins = parseAllowedOrigins(
-  process.env.FRONTEND_ORIGIN || process.env.FRONTEND_URL,
-);
-
-const productionOrigins = Array.from(
-  new Set([...defaultOrigins, ...configuredOrigins]),
-);
-
-const corsOptions = env.isProduction
-  ? {
-      origin: productionOrigins,
-      credentials: true,
-      methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type"],
-      optionsSuccessStatus: 204,
-    }
-  : {
-      // Development: allow the typical Vite/CRA dev-server origins.
-      // Adjust this list to match your local setup.
-      origin: [
-        "http://localhost:3000",
-        "http://localhost:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:5173",
-        "http://127.0.0.1:4173",
-      ],
-      credentials: true,
-      methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type"],
-      optionsSuccessStatus: 204,
-    };
+const corsOptions = {
+  origin: env.corsOrigins,
+  credentials: true,
+  methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "X-CSRF-Token", "X-Requested-With", "X-Request-Id"],
+  exposedHeaders: ["X-Request-Id", "X-CSRF-Token"],
+  optionsSuccessStatus: 204,
+};
 
 app.use(cors(corsOptions));
 
@@ -134,17 +83,44 @@ app.use(express.urlencoded({ extended: false, limit: "10mb" }));
 app.use(sessionMiddleware);
 
 // ---------------------------------------------------------------------------
-// API v1 routes
+// Liveness & readiness probes (shared between root and /api/v1)
 // ---------------------------------------------------------------------------
-const v1Router = express.Router();
-
-v1Router.get("/health", (_req, res) => {
+function healthHandler(_req, res) {
   res.status(200).json({
     status: "ok",
     message: "AI Help Desk API is running successfully!",
     timestamp: new Date().toISOString(),
   });
-});
+}
+
+async function readinessHandler(req, res) {
+  try {
+    await database.query("SELECT 1");
+    res.status(200).json({
+      status: "ready",
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error(`[ready] requestId=${req.id} database check failed:`, err.message);
+    res.status(503).json({
+      status: "error",
+      message: "Service unavailable",
+    });
+  }
+}
+
+app.get("/health", healthHandler);
+app.get("/ready", readinessHandler);
+
+// ---------------------------------------------------------------------------
+// API v1 routes
+// ---------------------------------------------------------------------------
+const v1Router = express.Router();
+
+v1Router.get("/health", healthHandler);
+v1Router.get("/ready", readinessHandler);
+
+v1Router.use(csrfMiddleware);
 
 v1Router.use("/auth", authRouter);
 v1Router.use("/categories", categoryRouter);

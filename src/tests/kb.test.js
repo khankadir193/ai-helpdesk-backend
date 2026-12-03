@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import app from "../app.js";
-import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
+import { closeTestResources, csrfFetch, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -18,7 +18,7 @@ before(async () => {
   baseUrl = `http://127.0.0.1:${port}/api/v1`;
 
   // Login as admin
-  const res = await fetch(`${baseUrl}/auth/login`, {
+  const res = await csrfFetch(`${baseUrl}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email: "admin@example.com", password: "khanAdmin@543" }),

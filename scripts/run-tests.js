@@ -51,6 +51,8 @@ async function resetAndSeedTestDatabase() {
   try {
     await database.query(`
       TRUNCATE TABLE
+        rate_limit_hits,
+        password_reset_tokens,
         ai_suggestions,
         kb_article_feedback,
         kb_article_versions,

@@ -7,7 +7,7 @@ import aiProvider from "../modules/ai/ai.provider.js";
 import aiService from "../modules/ai/ai.service.js";
 import kbService from "../modules/kb/kb.service.js";
 import { generateTotpCode } from "../utils/totp.js";
-import { closeTestResources, resetRbacMatrixDefaults } from "./helpers/testDb.js";
+import { closeTestResources, csrfFetch, resetRbacMatrixDefaults } from "./helpers/testDb.js";
 
 let server;
 let baseUrl;
@@ -25,7 +25,7 @@ let customer1Cookie;
 let customer2Cookie;
 
 async function loginWithAgent(email, password, userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0") {
-  const res = await fetch(`${baseUrl}/api/v1/auth/login`, {
+  const res = await csrfFetch(`${baseUrl}/api/v1/auth/login`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -48,7 +48,7 @@ async function req(path, { method = "GET", cookie, headers = {}, body } = {}) {
   if (body !== undefined && !reqHeaders["Content-Type"]) {
     reqHeaders["Content-Type"] = "application/json";
   }
-  const res = await fetch(`${baseUrl}/api/v1${path}`, {
+  const res = await csrfFetch(`${baseUrl}/api/v1${path}`, {
     method,
     headers: reqHeaders,
     body: body !== undefined ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,

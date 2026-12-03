@@ -3,24 +3,20 @@
  * invitations, and member directory.
  */
 import express from "express";
-import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import authenticate from "../../middleware/authenticate.js";
 import authorizePermission from "../../middleware/authorizePermission.js";
+import { createRateLimiter } from "../../utils/rateLimiter.js";
 import teamController from "./team.controller.js";
 
 const router = express.Router();
 
-const isProduction = process.env.NODE_ENV === "production";
-const inviteAcceptRateLimit = rateLimit({
+const inviteAcceptRateLimit = createRateLimiter({
+  prefix: "invite_accept",
   windowMs: 15 * 60 * 1000,
-  limit: isProduction ? 15 : 1000,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  keyGenerator: (req) => ipKeyGenerator(req.ip || req.socket?.remoteAddress || "127.0.0.1"),
-  message: {
-    status: "error",
-    message: "Too many invitation requests. Please try again later.",
-  },
+  prodLimit: 15,
+  devLimit: 1000,
+  keyByUser: false,
+  message: "Too many invitation requests. Please try again later.",
 });
 
 // Public invitation validation & acceptance (before authenticate middleware)

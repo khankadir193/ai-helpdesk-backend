@@ -178,7 +178,7 @@ const logout = asyncHandler(async (req, res) => {
   res.clearCookie("helpdesk.sid", {
     httpOnly: true,
     secure: env.isProduction,
-    sameSite: "lax",
+    sameSite: env.isProduction ? "none" : "lax",
     path: "/",
   });
 
@@ -188,4 +188,33 @@ const logout = asyncHandler(async (req, res) => {
   });
 });
 
-export default { register, login, login2fa, me, logout };
+const forgotPassword = asyncHandler(async (req, res) => {
+  const result = await authService.requestPasswordReset({
+    email: req.body.email,
+  });
+  res.status(200).json({
+    status: "success",
+    message: result.message,
+  });
+});
+
+const resetPassword = asyncHandler(async (req, res) => {
+  const result = await authService.resetPassword({
+    token: req.body.token,
+    password: req.body.password,
+  });
+  res.status(200).json({
+    status: "success",
+    message: result.message,
+  });
+});
+
+export default {
+  register,
+  login,
+  login2fa,
+  me,
+  logout,
+  forgotPassword,
+  resetPassword,
+};

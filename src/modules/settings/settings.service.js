@@ -1,6 +1,7 @@
 import bcrypt from "bcrypt";
 import database from "../../config/database.js";
 import ApiError from "../../utils/ApiError.js";
+import { assertStrongPassword } from "../../utils/passwordPolicy.js";
 import aiProvider from "../ai/ai.provider.js";
 import { assertAiEnabled, loadRuntimeAiSettings } from "../ai/aiSettingsHelper.js";
 import {
@@ -256,18 +257,16 @@ async function changePassword(userId, { currentPassword, newPassword, confirmPas
     throw new ApiError(400, "New password and confirmation do not match");
   }
 
-  if (newPassword.length < 8 || newPassword.length > 72) {
-    throw new ApiError(400, "Password must be between 8 and 72 characters");
-  }
-
   const { rows } = await database.query(
-    "SELECT password_hash FROM users WHERE id = $1",
+    "SELECT email, password_hash FROM users WHERE id = $1",
     [userId]
   );
 
   if (rows.length === 0) {
     throw new ApiError(404, "User not found");
   }
+
+  assertStrongPassword(newPassword, { email: rows[0].email, statusCode: 400 });
 
   const match = await bcrypt.compare(currentPassword, rows[0].password_hash);
   if (!match) {

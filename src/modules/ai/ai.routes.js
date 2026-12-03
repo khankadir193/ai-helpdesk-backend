@@ -1,28 +1,16 @@
 import express from "express";
-import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import authenticate from "../../middleware/authenticate.js";
 import authorizePermission from "../../middleware/authorizePermission.js";
+import { createRateLimiter } from "../../utils/rateLimiter.js";
 import aiController from "./ai.controller.js";
 import { validateTicketId } from "../tickets/ticket.validation.js";
 
-const isProduction = process.env.NODE_ENV === "production";
-
-const aiRateLimit = rateLimit({
+const aiRateLimit = createRateLimiter({
+  prefix: "ai",
   windowMs: 5 * 60 * 1000,
-  limit: isProduction ? 30 : 1000,
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-  keyGenerator: (req) => {
-    const clientIp = req.ip || req.socket?.remoteAddress || "127.0.0.1";
-    const normalizedIp = ipKeyGenerator(clientIp);
-    return req.session?.userId
-      ? `${normalizedIp}_user_${req.session.userId}`
-      : normalizedIp;
-  },
-  message: {
-    status: "error",
-    message: "Too many AI requests. Please try again later.",
-  },
+  prodLimit: 30,
+  devLimit: 1000,
+  message: "Too many AI requests. Please try again later.",
 });
 
 const router = express.Router();
