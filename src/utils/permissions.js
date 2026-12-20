@@ -333,30 +333,100 @@ export async function getRolesMatrixScope(role) {
 
 /**
  * Whether a ticket row is inside the given scope for the user. Works on raw
- * repository rows (customer_id / assigned_agent_id) and serialized objects
- * (customer.id / assigned_agent.id) — BIGINT ids arrive as strings.
+ * repository rows (customer_id / assigned_agent_id / created_by) and serialized
+ * objects (customer.id / assigned_agent.id / created_by) — BIGINT ids arrive as strings.
+ *
+ * When `options.includeCreated` is true (used for view_tickets visibility):
+ *  - 'ALL' grants access to all tickets.
+ *  - If `options.canCreate` is true and `ticket.created_by === user.id`, access is granted
+ *    regardless of whether the base scope is ASSIGNED, OWN, or NONE.
+ *  - 'ASSIGNED' grants access when `assigned_agent_id === user.id`.
+ *  - 'OWN' grants access when `customer_id === user.id` OR `created_by === user.id`.
+ *
+ * Action permissions (reply_tickets, update_status, ticket_history, ai_tools) omit
+ * `includeCreated` so visibility alone does not grant extra actions.
  *
  * @param {'ALL'|'ASSIGNED'|'OWN'|'NONE'} scope
  * @param {{ id: string|number, role: string }} user
  * @param {object} ticket
+ * @param {{ includeCreated?: boolean, canCreate?: boolean }} [options]
  * @returns {boolean}
  */
-export function ticketInScope(scope, user, ticket) {
-  if (!ticket || scope === "NONE") return false;
+export function ticketInScope(scope, user, ticket, options = {}) {
+  if (!ticket) return false;
   if (scope === "ALL") return true;
 
+  const userId = String(user?.id ?? "");
+  if (!userId) return false;
+
+  const includeCreated = Boolean(options.includeCreated);
+  const canCreate = Boolean(options.canCreate);
   const customerId = String(ticket.customer_id ?? ticket.customer?.id ?? "");
   const agentId = String(
     ticket.agent_id ?? ticket.assigned_agent_id ?? ticket.assigned_agent?.id ?? "",
   );
+  const createdBy = String(ticket.created_by ?? "");
+
+  if (includeCreated && canCreate && createdBy !== "" && createdBy === userId) {
+    return true;
+  }
+
+  if (scope === "NONE") return false;
 
   if (scope === "ASSIGNED") {
-    return agentId !== "" && agentId === String(user.id);
+    return agentId !== "" && agentId === userId;
   }
   if (scope === "OWN") {
-    return customerId !== "" && customerId === String(user.id);
+    if (customerId !== "" && customerId === userId) return true;
+    if (includeCreated && createdBy !== "" && createdBy === userId) return true;
+    return false;
   }
   return false;
+}
+
+/**
+ * Build a parameterized SQL predicate for ticket visibility (`view_tickets`).
+ * Reuses a single placeholder for `user.id` when needed.
+ *
+ * @param {'ALL'|'ASSIGNED'|'OWN'|'NONE'} viewScope
+ * @param {{ id: string|number, role: string }} user
+ * @param {boolean} canCreate
+ * @param {string} [tableAlias='t']
+ * @param {number} [startIndex=1]
+ * @returns {{ clause: string, values: Array }}
+ */
+export function buildTicketVisibilityClause(
+  viewScope,
+  user,
+  canCreate = false,
+  tableAlias = "t",
+  startIndex = 1,
+) {
+  if (viewScope === "ALL") {
+    return { clause: "TRUE", values: [] };
+  }
+
+  const p = `$${startIndex}`;
+  const a = tableAlias ? `${tableAlias}.` : "";
+  const parts = [];
+
+  if (viewScope === "ASSIGNED") {
+    parts.push(`${a}assigned_agent_id = ${p}`);
+  } else if (viewScope === "OWN") {
+    parts.push(`${a}customer_id = ${p}`);
+    parts.push(`${a}created_by = ${p}`);
+  }
+
+  if (canCreate && viewScope !== "OWN") {
+    parts.push(`${a}created_by = ${p}`);
+  }
+
+  if (parts.length === 0) {
+    return { clause: "FALSE", values: [] };
+  }
+
+  const clause = parts.length === 1 ? parts[0] : `(${parts.join(" OR ")})`;
+  return { clause, values: [user.id] };
 }
 
 /** Central convenience method: can(role, permission, minLevel) */
@@ -419,4 +489,5 @@ export default {
   getUserEffectivePermissions,
   getUserPermissionScopes,
   ticketInScope,
+  buildTicketVisibilityClause,
 };

@@ -20,12 +20,13 @@ async function globalSearch(user, queryParams = {}) {
     ? Math.min(parsedLimit, MAX_LIMIT)
     : DEFAULT_LIMIT;
 
-  const [ticketScope, kbScope] = await Promise.all([
+  const [ticketScope, canCreate, kbScope] = await Promise.all([
     permissions.getTicketScope(user.role, "view_tickets"),
+    permissions.hasPermission(user.role, "create_tickets"),
     permissions.getKbScope(user.role),
   ]);
 
-  const canViewTickets = ticketScope !== "NONE";
+  const canViewTickets = ticketScope !== "NONE" || canCreate;
   const canViewKb = kbScope !== "NONE";
 
   if (!q) {
@@ -47,12 +48,16 @@ async function globalSearch(user, queryParams = {}) {
     const conditions = [];
     const values = [];
 
-    if (ticketScope === "OWN") {
-      values.push(user.id);
-      conditions.push(`t.customer_id = $${values.length}`);
-    } else if (ticketScope === "ASSIGNED") {
-      values.push(user.id);
-      conditions.push(`t.assigned_agent_id = $${values.length}`);
+    const visibility = permissions.buildTicketVisibilityClause(
+      ticketScope,
+      user,
+      canCreate,
+      "t",
+      values.length + 1,
+    );
+    if (visibility.clause !== "TRUE") {
+      values.push(...visibility.values);
+      conditions.push(visibility.clause);
     }
 
     const idMatch = q.match(/^(?:TCK-)?(\d+)$/i);

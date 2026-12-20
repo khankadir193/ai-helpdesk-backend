@@ -40,8 +40,14 @@ async function validateTicketCategory(categoryId) {
  * @returns {Promise<boolean>}
  */
 async function canAccessTicket(user, ticket) {
-  const scope = await permissions.getTicketScope(user.role, "view_tickets");
-  return permissions.ticketInScope(scope, user, ticket);
+  const [scope, canCreate] = await Promise.all([
+    permissions.getTicketScope(user.role, "view_tickets"),
+    permissions.hasPermission(user.role, "create_tickets"),
+  ]);
+  return permissions.ticketInScope(scope, user, ticket, {
+    includeCreated: true,
+    canCreate,
+  });
 }
 
 /**
@@ -79,6 +85,7 @@ function serializeTicket(row, user = null) {
     tags: isCustomer ? [] : (Array.isArray(row.tags) ? row.tags : []),
     attachments: parsedAttachments,
     customer_id: customerId ? String(customerId) : null,
+    created_by: row.created_by != null ? String(row.created_by) : null,
     assigned_agent_id: agentId ? String(agentId) : null,
     category_id: categoryId ? String(categoryId) : null,
     customer: {
@@ -381,6 +388,7 @@ async function createTicket(data) {
         title,
         description,
         customer_id: finalCustomerId,
+        created_by: user.id,
         category_id: data.category_id || null,
         priority: finalPriority,
         status: normalizedStatus,
@@ -459,28 +467,31 @@ async function createTicket(data) {
 /**
  * Build WHERE conditions for listing tickets.
  */
-function buildTicketQueryConditions({ user, viewScope, tab, q, status, priority, categoryId, assignedAgentId, dateRange, from, to }) {
+function buildTicketQueryConditions({ user, viewScope, canCreate = false, tab, q, status, priority, categoryId, assignedAgentId, dateRange, from, to }) {
   const conditions = [];
   const values = [];
 
-  // Base scope based on permissions
-  if (viewScope === "OWN") {
-    values.push(user.id);
-    conditions.push(`t.customer_id = $${values.length}`);
-  } else if (viewScope === "ASSIGNED") {
-    values.push(user.id);
-    conditions.push(`t.assigned_agent_id = $${values.length}`);
-  } else if (viewScope === "NONE") {
-    conditions.push("FALSE");
+  // Base visibility scope based on permissions (All / Assigned / Own + created_by if creation granted)
+  const visibility = permissions.buildTicketVisibilityClause(
+    viewScope,
+    user,
+    canCreate,
+    "t",
+    values.length + 1,
+  );
+  if (visibility.clause !== "TRUE") {
+    values.push(...visibility.values);
+    conditions.push(visibility.clause);
   }
 
   // Tab filter
   if (tab === "mine") {
+    values.push(user.id);
     if (user.role === "CUSTOMER") {
-      values.push(user.id);
-      conditions.push(`t.customer_id = $${values.length}`);
+      conditions.push(`(t.customer_id = $${values.length} OR t.created_by = $${values.length})`);
+    } else if (canCreate) {
+      conditions.push(`(t.assigned_agent_id = $${values.length} OR t.created_by = $${values.length})`);
     } else {
-      values.push(user.id);
       conditions.push(`t.assigned_agent_id = $${values.length}`);
     }
   } else if (tab === "unassigned") {
@@ -603,14 +614,18 @@ async function listTickets({
   page = 1,
   limit = 20,
 }) {
-  const viewScope = await permissions.getTicketScope(user.role, "view_tickets");
-  if (viewScope === "NONE") {
+  const [viewScope, canCreate] = await Promise.all([
+    permissions.getTicketScope(user.role, "view_tickets"),
+    permissions.hasPermission(user.role, "create_tickets"),
+  ]);
+  if (viewScope === "NONE" && !canCreate) {
     throw new ApiError(403, "Forbidden. You do not have permission to view tickets.");
   }
 
   const { where, values } = buildTicketQueryConditions({
     user,
     viewScope,
+    canCreate,
     tab,
     q,
     status,
@@ -634,18 +649,15 @@ async function listTickets({
   });
 
   // Base scope for tab counts (without tab or pagination constraints)
-  const baseScope = [];
-  const baseValues = [];
-  if (viewScope === "OWN") {
-    baseValues.push(user.id);
-    baseScope.push(`t.customer_id = $${baseValues.length}`);
-  } else if (viewScope === "ASSIGNED") {
-    baseValues.push(user.id);
-    baseScope.push(`t.assigned_agent_id = $${baseValues.length}`);
-  } else if (viewScope === "NONE") {
-    baseScope.push("FALSE");
-  }
-  const baseWhere = baseScope.length > 0 ? baseScope.join(" AND ") : "TRUE";
+  const baseVisibility = permissions.buildTicketVisibilityClause(
+    viewScope,
+    user,
+    canCreate,
+    "t",
+    1,
+  );
+  const baseWhere = baseVisibility.clause;
+  const baseValues = baseVisibility.values;
 
   const counts = await ticketRepository.getTabCounts({
     baseWhere,
@@ -653,6 +665,7 @@ async function listTickets({
     userId: user.id,
     role: user.role,
     viewScope,
+    canCreate,
   });
 
   return {
@@ -671,8 +684,11 @@ async function listTickets({
  * Export tickets matching filters to RFC 4180 CSV string.
  */
 async function exportTicketsCsv({ user, tab, q, status, priority, categoryId, assignedAgentId, dateRange, from, to }) {
-  const viewScope = await permissions.getTicketScope(user.role, "view_tickets");
-  if (viewScope === "NONE") {
+  const [viewScope, canCreate] = await Promise.all([
+    permissions.getTicketScope(user.role, "view_tickets"),
+    permissions.hasPermission(user.role, "create_tickets"),
+  ]);
+  if (viewScope === "NONE" && !canCreate) {
     throw new ApiError(403, "Forbidden. You do not have permission to export tickets.");
   }
 
@@ -680,22 +696,18 @@ async function exportTicketsCsv({ user, tab, q, status, priority, categoryId, as
     throw new ApiError(403, "Forbidden. Customers cannot export tickets.");
   }
 
-  let effectiveTab = tab;
-  let effectiveAgentId = assignedAgentId;
-  if (viewScope === "ASSIGNED") {
-    effectiveTab = "mine";
-    effectiveAgentId = user.id;
-  }
+  const effectiveTab = viewScope === "ASSIGNED" ? "mine" : tab;
 
   const { where, values } = buildTicketQueryConditions({
     user,
     viewScope,
+    canCreate,
     tab: effectiveTab,
     q,
     status,
     priority,
     categoryId,
-    assignedAgentId: effectiveAgentId,
+    assignedAgentId,
     dateRange,
     from,
     to,
@@ -1386,16 +1398,7 @@ async function addTicketAttachments(id, user, attachments) {
 
     const canView = await canAccessTicket(user, row);
     const isOwner = String(row.customer_id) === String(user.id);
-    let isCreator = isOwner;
-    if (!isCreator) {
-      const { rows: histRows } = await client.query(
-        `SELECT 1 FROM ticket_history
-         WHERE ticket_id = $1 AND action = 'TICKET_CREATED' AND changed_by = $2
-         LIMIT 1`,
-        [row.id, user.id],
-      );
-      isCreator = histRows.length > 0;
-    }
+    const isCreator = isOwner || (row.created_by != null && String(row.created_by) === String(user.id));
     const canCreate = await permissions.hasPermission(user.role, "create_tickets");
 
     if (!canView && !(canCreate && isCreator)) {

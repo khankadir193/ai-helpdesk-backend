@@ -41,17 +41,18 @@ async function withTransaction(work) {
 async function insertTicket(data, executor = database) {
   const { rows } = await executor.query(
     `INSERT INTO tickets (
-       title, description, customer_id, category_id, priority,
+       title, description, customer_id, created_by, category_id, priority,
        status, assigned_agent_id, source, tags, attachments, team
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-     RETURNING id, title, description, customer_id, category_id, priority,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     RETURNING id, title, description, customer_id, created_by, category_id, priority,
                status, assigned_agent_id, source, tags, attachments, team,
                resolved_at, closed_at, created_at, updated_at`,
     [
       data.title,
       data.description,
       data.customer_id,
+      data.created_by ?? data.customer_id,
       data.category_id,
       data.priority,
       data.status || "OPEN",
@@ -103,7 +104,7 @@ async function insertTicketHistory(entry, executor = database) {
  */
 const TICKET_DETAIL_SELECT = `
     SELECT t.id, t.title, t.description, t.priority, t.status,
-           t.source, t.tags, t.attachments, t.team,
+           t.source, t.tags, t.attachments, t.team, t.created_by,
            t.resolved_at, t.closed_at, t.created_at, t.updated_at,
            c.id   AS customer_id,
            c.name AS customer_name,
@@ -149,7 +150,7 @@ async function findTicketById(id, executor = database) {
  */
 async function lockTicketById(id, executor = database) {
   const { rows } = await executor.query(
-    `SELECT id, title, description, customer_id, assigned_agent_id,
+    `SELECT id, title, description, customer_id, created_by, assigned_agent_id,
             category_id, priority, status, source, tags, attachments,
             resolved_at, closed_at, created_at, updated_at
      FROM tickets
@@ -218,12 +219,17 @@ async function countTickets({ where, values }, executor = database) {
  * @param {object} [executor]
  * @returns {Promise<{ all: number, mine: number, unassigned: number }>}
  */
-async function getTabCounts({ baseWhere, baseValues, userId, role, viewScope = "ALL" }, executor = database) {
+async function getTabCounts(
+  { baseWhere, baseValues, userId, role, viewScope = "ALL", canCreate = false },
+  executor = database,
+) {
   const values = [...baseValues, userId];
   const userIdx = values.length;
   const mineFilter = role === "CUSTOMER"
-    ? `t.customer_id = $${userIdx}`
-    : `t.assigned_agent_id = $${userIdx}`;
+    ? `(t.customer_id = $${userIdx} OR t.created_by = $${userIdx})`
+    : canCreate
+      ? `(t.assigned_agent_id = $${userIdx} OR t.created_by = $${userIdx})`
+      : `t.assigned_agent_id = $${userIdx}`;
   const unassignedFilter = viewScope === "ALL" ? "t.assigned_agent_id IS NULL" : "FALSE";
 
   const query = `

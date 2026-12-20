@@ -86,17 +86,12 @@ const VOLUME_DAYS = 7;
  * @returns {{ where: string, values: any[] }}
  */
 async function scopeFor(user) {
-  const viewScope = await permissions.getTicketScope(user.role, "view_tickets");
-  if (viewScope === "OWN") {
-    return { where: "t.customer_id = $1", values: [user.id] };
-  }
-  if (viewScope === "ASSIGNED") {
-    return { where: "t.assigned_agent_id = $1", values: [user.id] };
-  }
-  if (viewScope === "NONE") {
-    return { where: "FALSE", values: [] };
-  }
-  return { where: "TRUE", values: [] };
+  const [viewScope, canCreate] = await Promise.all([
+    permissions.getTicketScope(user.role, "view_tickets"),
+    permissions.hasPermission(user.role, "create_tickets"),
+  ]);
+  const visibility = permissions.buildTicketVisibilityClause(viewScope, user, canCreate, "t", 1);
+  return { where: visibility.clause, values: visibility.values };
 }
 
 /**
@@ -434,12 +429,13 @@ async function buildAgentWorkload(user, reportScope, { startDate, endDate } = {}
  * @returns {Promise<object>}
  */
 async function getDashboard(user, { page, limit, startDate, endDate }) {
-  const [ticketScope, reportScope] = await Promise.all([
+  const [ticketScope, canCreate, reportScope] = await Promise.all([
     permissions.getTicketScope(user.role, "view_tickets"),
+    permissions.hasPermission(user.role, "create_tickets"),
     permissions.getReportScope(user.role),
   ]);
 
-  if (ticketScope === "NONE") {
+  if (ticketScope === "NONE" && !canCreate) {
     throw new ApiError(403, "Forbidden. You do not have permission to perform this action.");
   }
 
