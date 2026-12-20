@@ -1,5 +1,6 @@
 import ApiError from "../../utils/ApiError.js";
 import categoryService from "../categories/category.service.js";
+import notificationService from "../notifications/notification.service.js";
 import ticketRepository from "./ticket.repository.js";
 import permissions from "../../utils/permissions.js";
 import {
@@ -263,7 +264,7 @@ async function createTicket(data) {
   // Validate active category
   await validateTicketCategory(data.category_id);
 
-  const ticket = await ticketRepository.withTransaction(async (client) => {
+  const { ticket, routedAgentId } = await ticketRepository.withTransaction(async (client) => {
     const { rows: settingsRows } = await client.query(
       `SELECT id, default_team, default_priority, assignment_method,
               fallback_action, route_available_only, last_assigned_user_id
@@ -297,6 +298,9 @@ async function createTicket(data) {
     let assignedAgentId = null;
 
     if (isStaff && data.assigned_agent_id !== undefined && data.assigned_agent_id !== null && data.assigned_agent_id !== "") {
+      if (!(await permissions.hasPermission(user.role, "assign_reassign_tickets"))) {
+        throw new ApiError(403, "Forbidden. You do not have permission to assign tickets.");
+      }
       const explicitId = validateModelId(data.assigned_agent_id);
       const explicitAgent = await ticketRepository.findUserById(explicitId, client);
       if (!explicitAgent) throw new ApiError(404, "Agent not found.");
@@ -430,8 +434,24 @@ async function createTicket(data) {
     }
 
     const detail = await ticketRepository.findTicketById(inserted.id, client);
-    return serializeTicket(detail ?? inserted, user);
+    return {
+      ticket: serializeTicket(detail ?? inserted, user),
+      routedAgentId: assignedAgentId,
+    };
   });
+
+  if (routedAgentId && String(routedAgentId) !== String(user?.id || "")) {
+    try {
+      await notificationService.createNotification({
+        userId: routedAgentId,
+        ticketId: ticket.id,
+        title: `TCK-${ticket.id} was assigned to you`,
+        subtitle: ticket.title,
+      });
+    } catch (err) {
+      console.error("[tickets] Failed to create assignment notification:", err.message);
+    }
+  }
 
   return ticket;
 }
@@ -1300,6 +1320,125 @@ async function submitTicketRating(id, user, { rating, comment } = {}) {
   });
 }
 
+const ALLOWED_ATTACHMENT_TYPES = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+]);
+const ALLOWED_ATTACHMENT_EXTENSIONS = new Set([".pdf", ".jpg", ".jpeg", ".png"]);
+const MAX_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024;
+const MAX_ATTACHMENTS_PER_REQUEST = 10;
+
+function sanitizeAttachments(rawAttachments) {
+  if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) {
+    throw new ApiError(422, "attachments must be a non-empty array.");
+  }
+  if (rawAttachments.length > MAX_ATTACHMENTS_PER_REQUEST) {
+    throw new ApiError(422, `You can upload at most ${MAX_ATTACHMENTS_PER_REQUEST} attachments at once.`);
+  }
+
+  return rawAttachments.map((item, idx) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new ApiError(422, `Attachment at index ${idx} must be an object.`);
+    }
+    const name = String(item.name || "").trim();
+    if (!name || name.length > 255) {
+      throw new ApiError(422, "Attachment name is required and must be at most 255 characters.");
+    }
+    const dotIdx = name.lastIndexOf(".");
+    const ext = dotIdx !== -1 ? name.slice(dotIdx).toLowerCase() : "";
+    const type = String(item.type || "").trim().toLowerCase();
+    const typeAllowed = ALLOWED_ATTACHMENT_TYPES.has(type) || ALLOWED_ATTACHMENT_EXTENSIONS.has(ext);
+    if (!typeAllowed) {
+      throw new ApiError(422, `Unsupported attachment type for "${name}". Only PDF, JPG, or PNG files are supported.`);
+    }
+    const size = Number(item.size);
+    if (!Number.isFinite(size) || size <= 0 || size > MAX_ATTACHMENT_SIZE_BYTES) {
+      throw new ApiError(422, `Attachment "${name}" exceeds the 10 MB limit or has an invalid size.`);
+    }
+    const sanitized = {
+      name,
+      type: type || (ext === ".pdf" ? "application/pdf" : ext === ".png" ? "image/png" : "image/jpeg"),
+      size: Math.round(size),
+      uploaded_at: new Date().toISOString(),
+    };
+    if (typeof item.data === "string" && item.data.length > 0) {
+      if (item.data.length > 14 * 1024 * 1024) {
+        throw new ApiError(422, `Attachment "${name}" payload exceeds the 10 MB limit.`);
+      }
+      sanitized.data = item.data;
+    }
+    return sanitized;
+  });
+}
+
+/**
+ * Append validated attachments to a ticket (typically right after ticket creation).
+ */
+async function addTicketAttachments(id, user, attachments) {
+  const sanitized = sanitizeAttachments(attachments);
+
+  return ticketRepository.withTransaction(async (client) => {
+    const row = await ticketRepository.lockTicketById(id, client);
+    if (!row) {
+      throw new ApiError(404, "Ticket not found.");
+    }
+
+    const canView = await canAccessTicket(user, row);
+    const isOwner = String(row.customer_id) === String(user.id);
+    let isCreator = isOwner;
+    if (!isCreator) {
+      const { rows: histRows } = await client.query(
+        `SELECT 1 FROM ticket_history
+         WHERE ticket_id = $1 AND action = 'TICKET_CREATED' AND changed_by = $2
+         LIMIT 1`,
+        [row.id, user.id],
+      );
+      isCreator = histRows.length > 0;
+    }
+    const canCreate = await permissions.hasPermission(user.role, "create_tickets");
+
+    if (!canView && !(canCreate && isCreator)) {
+      throw new ApiError(403, "Forbidden. You are not authorized to attach files to this ticket.");
+    }
+    if (row.status === "CLOSED") {
+      throw new ApiError(409, "Cannot attach files to a CLOSED ticket.");
+    }
+
+    let existing = [];
+    if (Array.isArray(row.attachments)) {
+      existing = row.attachments;
+    } else if (typeof row.attachments === "string") {
+      try {
+        existing = JSON.parse(row.attachments);
+      } catch {
+        existing = [];
+      }
+    }
+
+    const merged = [...existing, ...sanitized];
+    const updated = await ticketRepository.updateTicketFields(
+      id,
+      { attachments: JSON.stringify(merged) },
+      client,
+    );
+
+    await ticketRepository.insertTicketHistory(
+      {
+        ticketId: row.id,
+        changedBy: user.id,
+        action: "ATTACHMENT_ADDED",
+        fieldName: "attachments",
+        oldValue: existing.length,
+        newValue: merged.length,
+      },
+      client,
+    );
+
+    return serializeTicket(updated ?? row, user);
+  });
+}
+
 export default {
   serializeTicket,
   validateTicketCategory,
@@ -1319,4 +1458,5 @@ export default {
   getAgentsWithOpenCounts,
   getTicketHistory,
   submitTicketRating,
+  addTicketAttachments,
 };

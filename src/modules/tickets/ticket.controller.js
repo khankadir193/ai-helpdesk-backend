@@ -296,6 +296,21 @@ const submitTicketRating = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * POST /api/v1/tickets/:id/attachments
+ */
+const addTicketAttachments = asyncHandler(async (req, res) => {
+  const ticket = await ticketService.addTicketAttachments(
+    req.params.id,
+    req.user,
+    req.body.attachments,
+  );
+  res.status(200).json({
+    status: "success",
+    data: { ticket },
+  });
+});
+
 export default {
   createTicket,
   listTickets,
@@ -312,4 +327,5 @@ export default {
   bulkDeleteTickets,
   getTicketHistory,
   submitTicketRating,
+  addTicketAttachments,
 };

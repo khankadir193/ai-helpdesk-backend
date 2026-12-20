@@ -14,6 +14,8 @@ import {
   updateAssignmentOptions,
   submitRatingSchema,
   submitRatingOptions,
+  addAttachmentsSchema,
+  addAttachmentsOptions,
   validateTicketId,
 } from "./ticket.validation.js";
 
@@ -121,6 +123,14 @@ router.post(
   validateTicketId,
   validate(submitRatingSchema, submitRatingOptions),
   ticketController.submitTicketRating,
+);
+
+// POST /:id/attachments - Upload attachments after ticket creation
+router.post(
+  "/:id/attachments",
+  validateTicketId,
+  validate(addAttachmentsSchema, addAttachmentsOptions),
+  ticketController.addTicketAttachments,
 );
 
 export default router;

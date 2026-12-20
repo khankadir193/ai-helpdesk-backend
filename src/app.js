@@ -56,9 +56,9 @@ const corsOptions = {
 app.use(cors(corsOptions));
 
 // ---------------------------------------------------------------------------
-// Body parsers — 10mb to allow image avatar uploads
+// Body parsers — 15mb to allow avatar and ticket attachment uploads up to 10MB
 // ---------------------------------------------------------------------------
-app.use(express.json({ limit: "10mb" }));
+app.use(express.json({ limit: "15mb" }));
 // Tolerate literal `null` JSON bodies on bodyless AI POST routes while keeping
 // strict malformed-JSON 400 behavior everywhere else.
 app.use((err, req, _res, next) => {

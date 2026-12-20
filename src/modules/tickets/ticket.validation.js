@@ -152,6 +152,20 @@ export const submitRatingOptions = {
 };
 
 /**
+ * Validation schema for POST /api/v1/tickets/:id/attachments
+ */
+export const addAttachmentsSchema = {
+  attachments: {
+    required: true,
+  },
+};
+
+export const addAttachmentsOptions = {
+  rejectUnknown: true,
+  disallowEmpty: true,
+};
+
+/**
  * Middleware to validate a ticket ID in request parameters.
  * Must be a positive integer matching a BIGINT id.
  */
