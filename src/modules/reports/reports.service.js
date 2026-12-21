@@ -120,6 +120,7 @@ async function getKpis(from, to, agentId) {
        JOIN ticket_comments c ON c.ticket_id = t.id
        JOIN users u            ON u.id = c.author_id AND u.role != 'CUSTOMER'
        WHERE t.created_at >= $1 AND t.created_at <= $2
+         AND c.is_internal = FALSE
        GROUP BY t.id, t.assigned_agent_id
      ) sub
      WHERE first_resp_seconds >= 0
@@ -284,6 +285,7 @@ async function getAgentPerformance(from, to, agentId) {
        JOIN ticket_comments c ON c.ticket_id = t.id
        JOIN users            u ON u.id = c.author_id AND u.role != 'CUSTOMER'
        WHERE t.assigned_agent_id IS NOT NULL
+         AND c.is_internal = FALSE
          AND t.created_at >= $1 AND t.created_at <= $2
        GROUP BY t.id, t.assigned_agent_id
      ),

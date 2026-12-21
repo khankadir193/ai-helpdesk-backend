@@ -581,11 +581,19 @@ function buildTicketQueryConditions({ user, viewScope, canCreate = false, tab, q
       conditions.push("t.created_at >= NOW() - INTERVAL '90 days'");
     } else if (cleanRange === "custom" && (from || to)) {
       if (from) {
-        values.push(new Date(from).toISOString());
+        const parsedFrom = new Date(from);
+        if (Number.isNaN(parsedFrom.getTime())) {
+          throw new ApiError(400, "Invalid 'from' date filter.");
+        }
+        values.push(parsedFrom.toISOString());
         conditions.push(`t.created_at >= $${values.length}`);
       }
       if (to) {
-        values.push(new Date(to).toISOString());
+        const parsedTo = new Date(to);
+        if (Number.isNaN(parsedTo.getTime())) {
+          throw new ApiError(400, "Invalid 'to' date filter.");
+        }
+        values.push(parsedTo.toISOString());
         conditions.push(`t.created_at <= $${values.length}`);
       }
     }

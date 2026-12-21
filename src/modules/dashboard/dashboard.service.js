@@ -318,7 +318,7 @@ async function buildScopedDashboard(user, { page, limit, startDate, endDate }) {
       total_created: volumeDays.reduce((sum, day) => sum + day.created, 0),
       total_resolved: volumeDays.reduce((sum, day) => sum + day.resolved, 0),
     },
-    recent_tickets: rows.map(ticketService.serializeTicket),
+    recent_tickets: rows.map((row) => ticketService.serializeTicket(row, user)),
     pagination: {
       page,
       limit,
