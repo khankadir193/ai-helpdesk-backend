@@ -40,13 +40,13 @@ export const kbController = {
 
   createArticle: asyncHandler(async (req, res) => {
     const author_id = req.user?.id;
-    const data = await kbService.createArticle({ ...req.body, author_id });
+    const data = await kbService.createArticle({ ...req.body, author_id, user: req.user });
     res.status(201).json({ status: "success", data });
   }),
 
   updateArticle: asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const data = await kbService.updateArticle(id, req.body);
+    const data = await kbService.updateArticle(id, req.body, req.user);
     res.status(200).json({ status: "success", data });
   }),
 
@@ -59,7 +59,7 @@ export const kbController = {
 
   deleteArticle: asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const result = await kbService.deleteArticle(id);
+    const result = await kbService.deleteArticle(id, req.user);
     res.status(200).json({ status: "success", data: result });
   }),
 

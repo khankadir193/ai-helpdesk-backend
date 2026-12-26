@@ -485,7 +485,12 @@ export const kbService = {
     tags = [],
     status = "DRAFT",
     author_id,
+    user = null,
   }) => {
+    const normalizedStatus = String(status || "DRAFT").trim().toUpperCase();
+    if (user && normalizedStatus === "PUBLISHED" && (await getKbScope(user.role)) !== "FULL") {
+      throw new ApiError(403, "Forbidden. Draft-only permission cannot publish articles.");
+    }
     // Determine next unique KB article ID
     const maxQuery = await database.query(`
       SELECT substring(article_id from '[0-9]+')::int as num
@@ -505,7 +510,7 @@ export const kbService = {
       ? tags.split(",").map((t) => t.trim()).filter(Boolean)
       : [];
 
-    const isPublished = status === "PUBLISHED";
+    const isPublished = normalizedStatus === "PUBLISHED";
     const now = new Date().toISOString();
 
     const res = await database.query(
@@ -528,7 +533,7 @@ export const kbService = {
         content,
         category_id,
         author_id,
-        status,
+        normalizedStatus,
         visibility,
         normalizedTags,
         now,
@@ -552,9 +557,19 @@ export const kbService = {
   /**
    * Update article / draft revision
    */
-  updateArticle: async (identifier, data) => {
+  updateArticle: async (identifier, data, user = null) => {
     const existing = await kbService.getArticleByIdentifier(identifier);
     const now = new Date().toISOString();
+
+    if (
+      user &&
+      existing.status === "PUBLISHED" &&
+      data.visibility !== undefined &&
+      data.visibility !== existing.visibility &&
+      (await getKbScope(user.role)) !== "FULL"
+    ) {
+      throw new ApiError(403, "Forbidden. Draft-only permission cannot change visibility of published articles.");
+    }
 
     // Parse tags if provided
     let normalizedTags = existing.tags;
@@ -704,8 +719,11 @@ export const kbService = {
   /**
    * Delete or archive an article
    */
-  deleteArticle: async (identifier) => {
+  deleteArticle: async (identifier, user = null) => {
     const existing = await kbService.getArticleByIdentifier(identifier);
+    if (user && existing.status === "PUBLISHED" && (await getKbScope(user.role)) !== "FULL") {
+      throw new ApiError(403, "Forbidden. Draft-only permission cannot delete published articles.");
+    }
     await database.query("DELETE FROM kb_articles WHERE id = $1", [existing.id]);
     return { success: true, message: `Article ${existing.article_id} deleted successfully.` };
   },

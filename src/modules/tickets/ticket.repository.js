@@ -230,7 +230,10 @@ async function getTabCounts(
     : canCreate
       ? `(t.assigned_agent_id = $${userIdx} OR t.created_by = $${userIdx})`
       : `t.assigned_agent_id = $${userIdx}`;
-  const unassignedFilter = viewScope === "ALL" ? "t.assigned_agent_id IS NULL" : "FALSE";
+  const unassignedFilter =
+    viewScope === "ALL" || (canCreate && role !== "CUSTOMER")
+      ? "t.assigned_agent_id IS NULL"
+      : "FALSE";
 
   const query = `
     SELECT

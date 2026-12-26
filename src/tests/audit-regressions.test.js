@@ -167,3 +167,111 @@ test("Invalid custom date_range from/to returns 400 instead of 500", async () =>
   const badTo = await api("/api/v1/tickets?date_range=custom&to=invalid-date", { cookie: adminCookie });
   assert.equal(badTo.status, 400);
 });
+
+test("KB Draft-only permission cannot publish on create, delete published, or change published visibility", async () => {
+  const patchRes = await api("/api/v1/team/roles", {
+    method: "PATCH",
+    cookie: adminCookie,
+    body: {
+      permissions: [{ id: "publish_kb", agent_value: "Draft only" }],
+    },
+  });
+  assert.equal(patchRes.status, 200);
+
+  const agentCookie = await login(agent.email);
+
+  const { rows: catRows } = await database.query(
+    `INSERT INTO kb_categories (name, slug, is_active, display_order)
+     VALUES ($1, $2, TRUE, 999)
+     RETURNING id`,
+    [`${RUN_ID} KB Cat`, `${RUN_ID.toLowerCase()}-kb-cat`],
+  );
+  const kbCatId = catRows[0].id;
+
+  const { rows: artRows } = await database.query(
+    `INSERT INTO kb_articles (
+       article_id, title, slug, summary, content, category_id, author_id,
+       status, visibility, tags, published_version, draft_version, has_draft_revision
+     ) VALUES ($1, $2, $3, 'Summary', 'Body', $4, $5, 'PUBLISHED', 'INTERNAL', '{}', 1, 1, false)
+     RETURNING id::text AS id`,
+    [`KB-99${Date.now() % 10000}`, `${RUN_ID} Published`, `${RUN_ID.toLowerCase()}-pub`, kbCatId, admin.id],
+  );
+  const pubArticleId = artRows[0].id;
+
+  try {
+    const createPub = await api("/api/v1/kb/articles", {
+      method: "POST",
+      cookie: agentCookie,
+      body: {
+        title: `${RUN_ID} Bypass Publish`,
+        summary: "Test",
+        content: "Body",
+        category_id: kbCatId,
+        status: "PUBLISHED",
+      },
+    });
+    assert.equal(createPub.status, 403, "Draft-only must not publish via POST /kb/articles");
+
+    const changeVis = await api(`/api/v1/kb/articles/${pubArticleId}`, {
+      method: "PATCH",
+      cookie: agentCookie,
+      body: { visibility: "PUBLIC" },
+    });
+    assert.equal(changeVis.status, 403, "Draft-only must not flip published article visibility");
+
+    const delPub = await api(`/api/v1/kb/articles/${pubArticleId}`, {
+      method: "DELETE",
+      cookie: agentCookie,
+    });
+    assert.equal(delPub.status, 403, "Draft-only must not delete published article");
+  } finally {
+    await database.query("DELETE FROM kb_articles WHERE id = $1", [pubArticleId]);
+    await database.query("DELETE FROM kb_categories WHERE id = $1", [kbCatId]);
+    await resetRbacMatrixDefaults();
+  }
+});
+
+test("Password change revokes other active sessions while keeping the current session", async () => {
+  const newPw = "UpdatedPass456!";
+  const cookie1 = await login(agent.email);
+  const cookie2 = await login(agent.email);
+
+  const changeRes = await api("/api/v1/settings/profile/password", {
+    method: "POST",
+    cookie: cookie1,
+    body: {
+      currentPassword: PW,
+      newPassword: newPw,
+      confirmPassword: newPw,
+    },
+  });
+  assert.equal(changeRes.status, 200);
+
+  const me1 = await api("/api/v1/auth/me", { cookie: cookie1 });
+  assert.equal(me1.status, 200, "Current session should remain valid");
+
+  const me2 = await api("/api/v1/auth/me", { cookie: cookie2 });
+  assert.equal(me2.status, 401, "Other session must be revoked after password change");
+
+  // Restore original password hash for cleanup consistency
+  const origHash = await bcrypt.hash(PW, 4);
+  await database.query("UPDATE users SET password_hash = $1 WHERE id = $2", [origHash, agent.id]);
+});
+
+test("Unassigned tab count reconciles with list results for CUSTOMER", async () => {
+  const listRes = await api("/api/v1/tickets?tab=unassigned", { cookie: customerCookie });
+  assert.equal(listRes.status, 200);
+  const count = listRes.json?.data?.counts?.unassigned ?? 0;
+  const totalItems = listRes.json?.data?.pagination?.total_items ?? 0;
+  assert.equal(count, totalItems, "counts.unassigned must match total_items for tab=unassigned");
+});
+
+test("bulkDeleteTickets returns actual deleted row count when IDs do not exist", async () => {
+  const res = await api("/api/v1/tickets/bulk/delete", {
+    method: "POST",
+    cookie: adminCookie,
+    body: { ticket_ids: [999999991, 999999992] },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json?.data?.deleted_count, 0, "Non-existent IDs must report deleted_count = 0");
+});

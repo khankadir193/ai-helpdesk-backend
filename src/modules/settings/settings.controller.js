@@ -52,7 +52,11 @@ const uploadAvatar = asyncHandler(async (req, res) => {
 });
 
 const changePassword = asyncHandler(async (req, res) => {
-  const result = await settingsService.changePassword(req.user.id, req.body);
+  const result = await settingsService.changePassword(
+    req.user.id,
+    req.body,
+    req.sessionID
+  );
   res.status(200).json({
     status: "success",
     data: result,

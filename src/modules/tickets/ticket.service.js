@@ -495,7 +495,11 @@ function buildTicketQueryConditions({ user, viewScope, canCreate = false, tab, q
       conditions.push(`t.assigned_agent_id = $${values.length}`);
     }
   } else if (tab === "unassigned") {
-    conditions.push("t.assigned_agent_id IS NULL");
+    if (viewScope === "ALL" || (canCreate && user.role !== "CUSTOMER")) {
+      conditions.push("t.assigned_agent_id IS NULL");
+    } else {
+      conditions.push("FALSE");
+    }
   }
 
   // Search query (subject, ID, customer name/email)
@@ -1184,12 +1188,12 @@ async function bulkDeleteTickets(ticketIds, user) {
 
   const normalizedIds = ticketIds.map((id) => validateModelId(id));
 
-  await ticketRepository.withTransaction(async (client) => {
-    await ticketRepository.bulkDeleteTickets(normalizedIds, client);
+  const deletedCount = await ticketRepository.withTransaction(async (client) => {
+    return ticketRepository.bulkDeleteTickets(normalizedIds, client);
   });
 
   return {
-    deleted_count: normalizedIds.length,
+    deleted_count: deletedCount,
     deleted_ids: normalizedIds,
   };
 }

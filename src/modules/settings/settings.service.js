@@ -252,7 +252,11 @@ async function uploadAvatar(userId, avatarData) {
   };
 }
 
-async function changePassword(userId, { currentPassword, newPassword, confirmPassword }) {
+async function changePassword(
+  userId,
+  { currentPassword, newPassword, confirmPassword },
+  currentSessionId = null
+) {
   if (newPassword !== confirmPassword) {
     throw new ApiError(400, "New password and confirmation do not match");
   }
@@ -286,6 +290,13 @@ async function changePassword(userId, { currentPassword, newPassword, confirmPas
      ON CONFLICT (user_id)
      DO UPDATE SET password_changed_at = now(), updated_at = now()`,
     [userId]
+  );
+
+  // Revoke all other active sessions for this user (keep current session)
+  await database.query(
+    `DELETE FROM session
+     WHERE sess->>'userId' = $1 AND sid != $2`,
+    [String(userId), currentSessionId || ""]
   );
 
   return { message: "Password updated successfully." };
