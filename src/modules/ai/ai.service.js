@@ -25,6 +25,50 @@ const SUMMARY_PROVIDER = "groq";
 /** Cap sent/parsed free text so prompts and stored results stay bounded. */
 const MAX_DESCRIPTION_LENGTH = 4000;
 const MAX_REASON_LENGTH = 1000;
+const MAX_CLASSIFICATION_INPUT_BYTES = 5000;
+const MAX_CLASSIFICATION_DESCRIPTION_BYTES = 1800;
+
+function truncateUtf8(value, maxBytes) {
+  let bytes = 0;
+  let result = "";
+  for (const char of value) {
+    bytes += Buffer.byteLength(char);
+    if (bytes > maxBytes) break;
+    result += char;
+  }
+  return result;
+}
+
+// Keep the entire completion under providers' smaller per-request token budgets.
+// When the active catalog is large, prioritize the ticket's current category
+// and categories whose names or descriptions overlap the ticket text.
+function shortlistClassificationCategories(ticket, categories, maxBytes) {
+  const words = (value) => new Set(String(value ?? "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+  const ticketWords = words(`${ticket.title} ${ticket.description}`);
+  const score = (category) => {
+    const nameWords = words(category.name);
+    const descriptionWords = words(category.description);
+    return [...nameWords].filter((word) => ticketWords.has(word)).length * 3 +
+      [...descriptionWords].filter((word) => ticketWords.has(word)).length;
+  };
+  if (categories.reduce((sum, category) => sum + Buffer.byteLength(category.name) + 3, 0) <= maxBytes) {
+    return categories;
+  }
+  const ranked = categories.map((category) => ({
+    category,
+    current: String(category.id) === String(ticket.category_id),
+    score: score(category),
+  })).sort((a, b) => Number(b.current) - Number(a.current) || b.score - a.score);
+  const selected = [];
+  let remaining = maxBytes;
+  for (const { category } of ranked) {
+    const bytes = Buffer.byteLength(category.name) + 3;
+    if (bytes > remaining) continue;
+    selected.push(category);
+    remaining -= bytes;
+  }
+  return selected;
+}
 
 // Reply-draft and summary bounds: prompts and stored results stay bounded
 // and the customer-visible conversation never contains internal comments.
@@ -72,7 +116,7 @@ function serializeSuggestion(row) {
  *
  * @param {{ title: string, description: string }} ticket
  * @param {Array<{ id: string|number, name: string }>} categories
- * @returns {{ system: string, user: string }}
+ * @returns {{ system: string, user: string, candidates: Array<object> }}
  */
 function buildClassificationMessages(ticket, categories, options = {}) {
   const { redactSensitive = true } = options;
@@ -81,8 +125,10 @@ function buildClassificationMessages(ticket, categories, options = {}) {
     .trim()
     .slice(0, MAX_DESCRIPTION_LENGTH);
   const title = redactSensitive ? redactSensitiveData(rawTitle) : rawTitle;
-  const description = redactSensitive ? redactSensitiveData(rawDescription) : rawDescription;
-  const categoryList = categories.map((category) => category.name).join("\n- ");
+  const description = truncateUtf8(
+    redactSensitive ? redactSensitiveData(rawDescription) : rawDescription,
+    MAX_CLASSIFICATION_DESCRIPTION_BYTES,
+  );
 
   const system =
     "You are a support ticket classifier for a help desk. " +
@@ -94,13 +140,17 @@ function buildClassificationMessages(ticket, categories, options = {}) {
     "suggestedCategory must match an allowed category name exactly. " +
     "confidence must be a number from 0 to 1. Never invent categories.";
 
-  const user =
+  const userPrefix =
     `Ticket title:\n${title}\n\n` +
     `Ticket description:\n${description}\n\n` +
-    "Allowed active categories (choose exactly one):\n- " +
-    `${categoryList}`;
+    "Allowed active categories (choose exactly one):\n- ";
+  const candidates = shortlistClassificationCategories(
+    { ...ticket, title, description }, categories,
+    MAX_CLASSIFICATION_INPUT_BYTES - Buffer.byteLength(system + userPrefix),
+  );
+  const user = userPrefix + candidates.map((category) => category.name).join("\n- ");
 
-  return { system, user };
+  return { system, user, candidates };
 }
 
 /**
@@ -649,8 +699,8 @@ async function classifyTicket(ticketId, user) {
     );
   }
 
-  const messages = buildClassificationMessages(
-    { title: row.title, description: row.description },
+  const { candidates, ...messages } = buildClassificationMessages(
+    { title: row.title, description: row.description, category_id: row.category_id },
     categories,
     { redactSensitive: aiSettings.redact_sensitive },
   );
@@ -659,7 +709,7 @@ async function classifyTicket(ticketId, user) {
     ...messages,
     operation: "classification request",
   });
-  const classification = validateClassificationResponse(content, categories);
+  const classification = validateClassificationResponse(content, candidates);
 
   const { rows } = await database.query(
     `INSERT INTO ai_suggestions
