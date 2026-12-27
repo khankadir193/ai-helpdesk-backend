@@ -6,7 +6,18 @@ test("classification keeps all categories in a small catalog", () => {
   const categories = [{ id: 1, name: "Billing" }, { id: 2, name: "Access" }];
   const prompt = aiService.buildClassificationMessages({ title: "Invoice", description: "A question" }, categories);
   assert.deepEqual(prompt.candidates, categories);
-  assert.match(prompt.user, /Billing\n- Access/);
+  assert.match(prompt.user, /1: Billing\n- 2: Access/);
+});
+
+test("provider category IDs resolve to canonical active names without changing the public result", () => {
+  const categories = [{ id: 42, name: "Billing" }];
+  const valid = aiService.validateClassificationResponse(JSON.stringify({
+    suggestedCategoryId: "42", confidence: 0.9, reason: "Invoice issue",
+  }), categories);
+  assert.deepEqual(valid.result, { suggestedCategory: "Billing", suggestedCategoryId: "42", confidence: 0.9, reason: "Invoice issue" });
+  assert.throws(() => aiService.validateClassificationResponse(JSON.stringify({
+    suggestedCategoryId: "99", confidence: 0.9, reason: "Invalid category",
+  }), categories), /not in the active category list/);
 });
 
 test("large catalogs stay within the prompt budget and prioritize relevant active categories", () => {

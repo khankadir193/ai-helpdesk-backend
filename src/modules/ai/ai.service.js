@@ -39,6 +39,8 @@ function truncateUtf8(value, maxBytes) {
   return result;
 }
 
+const classificationCategoryLabel = (category) => `${category.id}: ${category.name}`;
+
 // Keep the entire completion under providers' smaller per-request token budgets.
 // When the active catalog is large, prioritize the ticket's current category
 // and categories whose names or descriptions overlap the ticket text.
@@ -51,7 +53,7 @@ function shortlistClassificationCategories(ticket, categories, maxBytes) {
     return [...nameWords].filter((word) => ticketWords.has(word)).length * 3 +
       [...descriptionWords].filter((word) => ticketWords.has(word)).length;
   };
-  if (categories.reduce((sum, category) => sum + Buffer.byteLength(category.name) + 3, 0) <= maxBytes) {
+  if (categories.reduce((sum, category) => sum + Buffer.byteLength(classificationCategoryLabel(category)) + 3, 0) <= maxBytes) {
     return categories;
   }
   const ranked = categories.map((category) => ({
@@ -62,7 +64,7 @@ function shortlistClassificationCategories(ticket, categories, maxBytes) {
   const selected = [];
   let remaining = maxBytes;
   for (const { category } of ranked) {
-    const bytes = Buffer.byteLength(category.name) + 3;
+    const bytes = Buffer.byteLength(classificationCategoryLabel(category)) + 3;
     if (bytes > remaining) continue;
     selected.push(category);
     remaining -= bytes;
@@ -132,13 +134,13 @@ function buildClassificationMessages(ticket, categories, options = {}) {
 
   const system =
     "You are a support ticket classifier for a help desk. " +
-    "Classify the ticket into exactly one category from the provided list. " +
+    "Classify the ticket into exactly one category from the provided list of IDs and names. " +
     "Respond ONLY with a JSON object and nothing else, using exactly this shape: " +
-    "{\"suggestedCategory\": \"<one of the allowed categories>\", " +
+    "{\"suggestedCategoryId\": \"<one of the listed IDs>\", " +
     "\"confidence\": <number between 0 and 1>, " +
     "\"reason\": \"<one short sentence explaining the choice>\"}. " +
-    "suggestedCategory must match an allowed category name exactly. " +
-    "confidence must be a number from 0 to 1. Never invent categories.";
+    "Copy the chosen category ID exactly. If no category fits perfectly, choose the closest listed ID. " +
+    "confidence must be a number from 0 to 1. Never invent categories or IDs.";
 
   const userPrefix =
     `Ticket title:\n${title}\n\n` +
@@ -148,16 +150,15 @@ function buildClassificationMessages(ticket, categories, options = {}) {
     { ...ticket, title, description }, categories,
     MAX_CLASSIFICATION_INPUT_BYTES - Buffer.byteLength(system + userPrefix),
   );
-  const user = userPrefix + candidates.map((category) => category.name).join("\n- ");
+  const user = userPrefix + candidates.map(classificationCategoryLabel).join("\n- ");
 
   return { system, user, candidates };
 }
 
 /**
- * Parse and strictly validate the raw AI response.
- * AI output is untrusted input (docs/07): every field is type-checked and
- * the suggested name must match one of the current ACTIVE categories exactly
- * (case-insensitive). Returns the validated classification or throws 502.
+ * Parse and strictly validate the raw AI response. Category IDs must match
+ * the supplied active candidates. Legacy exact category names are also
+ * accepted (case-insensitive). Returns the canonical result or throws 502.
  *
  * @param {string} content
  * @param {Array<{ id: string|number, name: string }>} categories
@@ -175,7 +176,14 @@ function validateClassificationResponse(content, categories) {
   }
 
   const rawName = parsed.suggestedCategory;
-  if (typeof rawName !== "string" || rawName.trim().length === 0) {
+  const rawId = parsed.suggestedCategoryId;
+  const validName = typeof rawName === "string" && rawName.trim().length > 0;
+  const validId = (typeof rawId === "string" && /^\d+$/.test(rawId)) ||
+    (Number.isSafeInteger(rawId) && rawId > 0);
+  if (rawId !== undefined && !validId) {
+    throw new ApiError(502, "AI returned an invalid category ID.");
+  }
+  if (rawId === undefined && !validName) {
     throw new ApiError(502, "AI returned an invalid category name.");
   }
 
@@ -198,15 +206,17 @@ function validateClassificationResponse(content, categories) {
   }
 
   // Restricted to the active categories fetched from PostgreSQL.
-  const matched = categories.find(
-    (category) =>
-      category.name.toLowerCase() === rawName.trim().toLowerCase(),
-  );
+  const matched = categories.find((category) => rawId !== undefined
+    ? String(category.id) === String(rawId)
+    : category.name.toLowerCase() === rawName.trim().toLowerCase());
   if (!matched) {
     throw new ApiError(
       502,
       "AI suggested a category that is not in the active category list.",
     );
+  }
+  if (rawName !== undefined && (!validName || matched.name.toLowerCase() !== rawName.trim().toLowerCase())) {
+    throw new ApiError(502, "AI returned inconsistent category information.");
   }
 
   if (confidence < LOW_CONFIDENCE_THRESHOLD) {
