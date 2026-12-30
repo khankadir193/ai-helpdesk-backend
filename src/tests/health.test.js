@@ -83,6 +83,21 @@ test("structured logger omits query tokens/PII and records safe fields", () => {
   assert.equal(JSON.stringify(entry).includes("secret-token"), false);
 });
 
+test("structured logger records the authenticated session userId", () => {
+  const entry = buildRequestLogEntry(
+    {
+      id: "req-authenticated",
+      method: "POST",
+      path: "/api/v1/tickets/904/comments",
+      session: { userId: "qa-agent" },
+    },
+    { statusCode: 201 },
+    10,
+  );
+
+  assert.equal(entry.userId, "qa-agent");
+});
+
 test("validateEnv fails fast in production when required security/mail/origin vars are missing", () => {
   const validProd = {
     NODE_ENV: "production",

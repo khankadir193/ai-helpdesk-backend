@@ -16,7 +16,7 @@ export function buildRequestLogEntry(req, res, durationMs) {
     path: req.path,
     status,
     durationMs: Number(durationMs.toFixed(1)),
-    userId: req.session?.user?.id ?? null,
+    userId: req.session?.userId ?? req.session?.user?.id ?? null,
   };
 }
 
